@@ -1,0 +1,382 @@
+{
+  "date": "2026-12-05",
+  "protocol": "One interactive Codex request to the Token Plan System One endpoint, with one independent question per nonempty preselected pilot case. Multiple candidates use choice probabilities. A single candidate uses noul. Candidates remain in baseline order for tied scores. The empty list bypasses the model. Only the public query and authored English summaries were sent. IDs, expected answers and scores were excluded from the request.",
+  "model": "decision-model",
+  "source_commit": "1a94c9aa74fbdc2a41e532a2e4dc145c81e89239",
+  "sample_sha256": "258c0b2df3d4b84699328dde41fb1d02f7db92d81fefd82278b562f63d3aa6af",
+  "local_ranker_sha256": "3e79f8d65b09574b3339e976a0c26fa1cae330ab40d54123e52dc7b9cfd86291",
+  "model_request_sha256": "b0102062d39f1220da612f8091e73b741d6f17f30e09403f51b60856dc543ae3",
+  "pilot_cases": 13,
+  "questions": 12,
+  "http_status": 200,
+  "input_tokens": 3504,
+  "server_latency_ms": 239.9,
+  "client_elapsed_ms": 433,
+  "metrics": {
+    "local": {
+      "answerable": 11,
+      "top1": 9,
+      "top5": 11,
+      "empty_on_absent": 1,
+      "absent": 2
+    },
+    "decision_model": {
+      "answerable": 11,
+      "top1": 11,
+      "top5": 11,
+      "empty_on_absent": 1,
+      "absent": 2
+    }
+  },
+  "rows": [
+    {
+      "id": "d01-2",
+      "local": [
+        "CVE-2023-46219",
+        "CVE-2024-47081"
+      ],
+      "model": [
+        {
+          "cve_id": "CVE-2024-47081",
+          "score": 0.9999611377716064
+        },
+        {
+          "cve_id": "CVE-2023-46219",
+          "score": 0.000038813745049992576
+        }
+      ],
+      "expected": [
+        "CVE-2024-47081"
+      ]
+    },
+    {
+      "id": "d02-5",
+      "local": [
+        "CVE-2023-32681",
+        "CVE-2024-47081",
+        "CVE-2024-37891",
+        "CVE-2023-46219",
+        "CVE-2023-43804",
+        "CVE-2023-46218"
+      ],
+      "model": [
+        {
+          "cve_id": "CVE-2023-32681",
+          "score": 0.9989812970161438
+        },
+        {
+          "cve_id": "CVE-2024-37891",
+          "score": 0.0008645412162877619
+        },
+        {
+          "cve_id": "CVE-2024-47081",
+          "score": 0.00012961107131559402
+        },
+        {
+          "cve_id": "CVE-2023-43804",
+          "score": 0.000018537435607868247
+        },
+        {
+          "cve_id": "CVE-2023-46219",
+          "score": 0.000003008777866853052
+        },
+        {
+          "cve_id": "CVE-2023-46218",
+          "score": 0.000002969366050820099
+        }
+      ],
+      "expected": [
+        "CVE-2023-32681"
+      ]
+    },
+    {
+      "id": "d03-2",
+      "local": [
+        "CVE-2023-38039",
+        "CVE-2023-43804",
+        "CVE-2023-46219",
+        "CVE-2023-27043",
+        "CVE-2023-32681",
+        "CVE-2024-47081",
+        "CVE-2024-8088"
+      ],
+      "model": [
+        {
+          "cve_id": "CVE-2023-43804",
+          "score": 0.9997401833534241
+        },
+        {
+          "cve_id": "CVE-2023-32681",
+          "score": 0.0002476665540598333
+        },
+        {
+          "cve_id": "CVE-2024-47081",
+          "score": 0.0000065498152252985165
+        },
+        {
+          "cve_id": "CVE-2023-27043",
+          "score": 0.000003948550329369027
+        },
+        {
+          "cve_id": "CVE-2024-8088",
+          "score": 6.989747589614126e-7
+        },
+        {
+          "cve_id": "CVE-2023-38039",
+          "score": 6.897268463035289e-7
+        },
+        {
+          "cve_id": "CVE-2023-46219",
+          "score": 2.7508639277584734e-7
+        }
+      ],
+      "expected": [
+        "CVE-2023-43804"
+      ]
+    },
+    {
+      "id": "d04-5",
+      "local": [
+        "CVE-2024-37891",
+        "CVE-2023-43804",
+        "CVE-2023-32681",
+        "CVE-2024-47081",
+        "CVE-2024-50602",
+        "CVE-2023-46218",
+        "CVE-2023-27043",
+        "CVE-2023-38039"
+      ],
+      "model": [
+        {
+          "cve_id": "CVE-2024-37891",
+          "score": 0.9994198083877563
+        },
+        {
+          "cve_id": "CVE-2023-43804",
+          "score": 0.0004015300655737519
+        },
+        {
+          "cve_id": "CVE-2023-32681",
+          "score": 0.00017111471970565617
+        },
+        {
+          "cve_id": "CVE-2023-27043",
+          "score": 0.000001995227421502932
+        },
+        {
+          "cve_id": "CVE-2024-47081",
+          "score": 0.00000198833959075273
+        },
+        {
+          "cve_id": "CVE-2024-50602",
+          "score": 0.0000013487875776263536
+        },
+        {
+          "cve_id": "CVE-2023-38039",
+          "score": 0.0000013402325294009643
+        },
+        {
+          "cve_id": "CVE-2023-46218",
+          "score": 9.967496907847817e-7
+        }
+      ],
+      "expected": [
+        "CVE-2024-37891"
+      ]
+    },
+    {
+      "id": "d05-2",
+      "local": [
+        "CVE-2023-46219",
+        "CVE-2024-47081"
+      ],
+      "model": [
+        {
+          "cve_id": "CVE-2023-46219",
+          "score": 0.9997430443763733
+        },
+        {
+          "cve_id": "CVE-2024-47081",
+          "score": 0.00025693097268231213
+        }
+      ],
+      "expected": [
+        "CVE-2023-46219"
+      ]
+    },
+    {
+      "id": "d06-5",
+      "local": [
+        "CVE-2023-46218",
+        "CVE-2023-28321",
+        "CVE-2023-43804",
+        "CVE-2023-27043",
+        "CVE-2023-38039",
+        "CVE-2023-46219"
+      ],
+      "model": [
+        {
+          "cve_id": "CVE-2023-46218",
+          "score": 0.9998013377189636
+        },
+        {
+          "cve_id": "CVE-2023-28321",
+          "score": 0.0001386073126923293
+        },
+        {
+          "cve_id": "CVE-2023-43804",
+          "score": 0.000021105552150402218
+        },
+        {
+          "cve_id": "CVE-2023-46219",
+          "score": 0.000017100846889661625
+        },
+        {
+          "cve_id": "CVE-2023-38039",
+          "score": 0.000016084273738670163
+        },
+        {
+          "cve_id": "CVE-2023-27043",
+          "score": 0.000005854901246493682
+        }
+      ],
+      "expected": [
+        "CVE-2023-46218"
+      ]
+    },
+    {
+      "id": "d07-2",
+      "local": [
+        "CVE-2023-28321"
+      ],
+      "model": [
+        {
+          "cve_id": "CVE-2023-28321",
+          "score": 0.9614889025688171
+        }
+      ],
+      "expected": [
+        "CVE-2023-28321"
+      ]
+    },
+    {
+      "id": "d08-5",
+      "local": [
+        "CVE-2023-38039",
+        "CVE-2023-43804",
+        "CVE-2023-28321",
+        "CVE-2023-46218",
+        "CVE-2023-46219"
+      ],
+      "model": [
+        {
+          "cve_id": "CVE-2023-38039",
+          "score": 0.9998781681060791
+        },
+        {
+          "cve_id": "CVE-2023-46219",
+          "score": 0.000058084024203708395
+        },
+        {
+          "cve_id": "CVE-2023-28321",
+          "score": 0.00003208726047887467
+        },
+        {
+          "cve_id": "CVE-2023-46218",
+          "score": 0.00002486760240572039
+        },
+        {
+          "cve_id": "CVE-2023-43804",
+          "score": 0.000006834796749899397
+        }
+      ],
+      "expected": [
+        "CVE-2023-38039"
+      ]
+    },
+    {
+      "id": "d09-2",
+      "local": [
+        "CVE-2023-27043"
+      ],
+      "model": [
+        {
+          "cve_id": "CVE-2023-27043",
+          "score": 0.9820100665092468
+        }
+      ],
+      "expected": [
+        "CVE-2023-27043"
+      ]
+    },
+    {
+      "id": "d10-5",
+      "local": [
+        "CVE-2024-8088",
+        "CVE-2023-28321",
+        "CVE-2023-27043",
+        "CVE-2023-32681",
+        "CVE-2024-47081"
+      ],
+      "model": [
+        {
+          "cve_id": "CVE-2024-8088",
+          "score": 0.9998273253440857
+        },
+        {
+          "cve_id": "CVE-2023-27043",
+          "score": 0.00008455212082481012
+        },
+        {
+          "cve_id": "CVE-2023-28321",
+          "score": 0.00003355491571710445
+        },
+        {
+          "cve_id": "CVE-2023-32681",
+          "score": 0.000027825111828860827
+        },
+        {
+          "cve_id": "CVE-2024-47081",
+          "score": 0.00002683090315258596
+        }
+      ],
+      "expected": [
+        "CVE-2024-8088"
+      ]
+    },
+    {
+      "id": "d11-2",
+      "local": [
+        "CVE-2024-50602"
+      ],
+      "model": [
+        {
+          "cve_id": "CVE-2024-50602",
+          "score": 0.9818338751792908
+        }
+      ],
+      "expected": [
+        "CVE-2024-50602"
+      ]
+    },
+    {
+      "id": "absent-1",
+      "local": [],
+      "model": [],
+      "expected": []
+    },
+    {
+      "id": "absent-8",
+      "local": [
+        "CVE-2023-32681"
+      ],
+      "model": [
+        {
+          "cve_id": "CVE-2023-32681",
+          "score": 0.00004412430280353874
+        }
+      ],
+      "expected": []
+    }
+  ]
+}

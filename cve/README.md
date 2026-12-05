@@ -1,6 +1,25 @@
 # Memz CVE 知识库
 
-Memz 为智能体提供本地、可回查的公开漏洞资料。2026-12-05 起，首要产品用例是从不完整的软件清单描述（如 Nginx 加版本）找到与补丁核查相关的历史公告与适用条件。本文说明可运行的接口；自然语言输入和按版本依据排序尚待实现。数据保存在独立的 `cve` schema。[产品验收要求](../docs/cve-product-direction.md) · [现行检索树契约](../docs/cve-retrieval-tree.md)
+Memz 为智能体提供本地、可回查的公开漏洞资料。数据保存在独立的 `cve` schema。[产品验收要求](../docs/cve-product-direction.md) · [现行检索树契约](../docs/cve-retrieval-tree.md)
+
+## 贴一段文字，取前五条公告
+
+`POST /api/cve/search` 接受 `text/plain` 或 `application/json`，返回 `items`。每项含 CVE 编号、匹配理由、固定来源路径和原文位置。原文摘录或发布者的版本声明可以解释命中依据。公开公告描述可以直接查。按安装版本查时，启动服务的维护者通过 `--file` 载入本机软件清单或 CycloneDX 文件。服务启动时读取一次清单，查询只能引用其中的组件和安装版本。
+
+例如，清单文件内容可以是 `{"software":[{"name":"nginx","version":"1.24.0","vendor":"F5"}]}`。使用已配置的本地 reader 启动后即可提交查询。
+
+```powershell
+node scripts/cve_cli.js serve --local true --file .\software.json
+# 在另一个终端查询
+$uri = 'http://127.0.0.1:3100/api/cve/search'
+Invoke-RestMethod -Uri $uri -Method Post -ContentType 'text/plain; charset=utf-8' -Body '备份插件把密码写进日志'
+Invoke-RestMethod -Uri $uri -Method Post -ContentType 'text/plain; charset=utf-8' -Body 'nginx 1.24.0'
+Invoke-RestMethod -Uri $uri -Method Post -ContentType 'application/json; charset=utf-8' -Body '{"登记项":{"软件":"nginx","当前":"1.24.0"},"schemaVersion":"2"}'
+```
+
+单次最多返回五个不同 CVE。只提交版本、组件重名或请求版本与清单不一致时，查看 `inputs[].reason`。残缺 JSON 可恢复开头的完整字段，`partial_input` 标出这种情况。不同组件各自保留输入位置。多项输入的命中轮流取出，共同命中同一 CVE 时在 `matches` 保留各自依据。
+
+本地文本检索使用中英文词项、有限的同义词表、PostgreSQL 全文索引和公告原文匹配。软件清单核查在最多 48 条近期同名产品公告中优先展示能解释登记版本的发布者声明。明确覆盖和明确排除在同一证据级别。文字检索同样最多复核 48 个候选。截断、已核验的数据库水位和来源范围随结果返回。此入口查 CVE Program 的已发布官方记录。模型实验用单独的公开题集，读服务无需云端密钥。
 
 ## 从任一维度浏览公告分类
 

@@ -26,6 +26,8 @@ function capabilities() {
     schema: 'memz.cve.capabilities.v1', name: 'Memz', domain: 'vulnerability_knowledge_and_cve_details',
     purpose: 'Find source-attributed vulnerability candidates for a technology stack, service or CVE, understand conditions and choose the next verification step.',
     taxonomy_version: 1, stacks, product_aliases: aliases,
+    bulletin_search: {method:'POST', path:'/api/cve/search', input:['text/plain','application/json'],
+      scope:'Public bulletin descriptions and software matched to the locally loaded maintenance inventory.'},
     data_status: {path: '/api/cve/sync-status', tool: 'cve_sync_status',
       purpose: 'Check the last verified official snapshot, pending progress and independent supplemental-source coverage before relying on an empty result.'},
     modes: {tree: {enabled: true}, facets: {enabled: true, path: '/api/cve/facets', tool: 'cve_browse_facets',

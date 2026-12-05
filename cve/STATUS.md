@@ -2,6 +2,16 @@
 
 核对日期：2026-12-05（Asia/Shanghai）。[当前产品需求](../docs/cve-product-direction.md)以不完整的软件资产描述、相关历史公告和版本证据为首要用例。调用方仍可使用现有[结构化与树形接口](README.md)。
 
+## 2026-12-05 模糊输入的本地检索与模型对照
+
+`POST /api/cve/search` 在本地读官方已发布公告，最多返回五个 CVE，每条附匹配原因与可回查的来源。普通文字可查公告描述。组件及版本查询以服务启动时加载的维护清单为准。验证使用 Node 24.15.0、PostgreSQL 18.4 和临时数据库，CVE 回归 **166/166 通过，0 跳过**。
+
+对照从官方快照 `1a94c9aa74fbdc2a41e532a2e4dc145c81e89239` 选出 11 条容易混淆的真实公告。100 条中英文查询由公开材料改写，其中 88 条有参考答案，12 条在这 11 份文档中无答案。走真实 HTTP 入口时，首位命中 69/88，前五命中 85/88，无答案题正确返回空 7/12。清单行与零散 JSON 两种写法在同一临时库找到了相同的公告。这里的质量指标只衡量固定集合和改写问题，真实维护者工单和生产全库性能待测。
+
+预先选定的 13 题中，本地 HTTP 返回 38 个候选位置。将同一批公开标题与摘录交给百炼 `decision-model`，11 道有答案题由首位 10/11 提升到 11/11，前五仍为 11/11。两道无答案题，两组均答对 1 道。本次交互式对照合并为一次请求，客户端 439 毫秒，计 4,027 个输入 token。接口未提供实付金额。另一轮使用改写摘要，不经过 SQL，首位由 9/11 提升到 11/11。两轮结果分别记录。[HTTP 逐题对照](evidence/bulletin-http-decision-pilot.json) · [改写摘要对照](evidence/bulletin-decision-pilot.json) · [固定题集](evaluation/bulletin-cases.json)
+
+执行 `node scripts/cve_bulletin_eval.js --official-repo <本地官方Git仓库>` 可复查 HTTP 结果。配置能创建测试库的 `CVE_TEST_DATABASE_URL`，使用 `--pilot` 可复查子集的排序和出处。省略 `--official-repo` 时评估公开的改写摘要。读服务默认全程本地处理。此次交互使用了本机套餐密钥，套餐适用于编程工具内发起的交互调用。[百炼决策模型](https://help.aliyun.com/zh/model-studio/token-plan-decision-model) · [套餐使用范围](https://help.aliyun.com/zh/model-studio/token-plan-permissions-and-usage)
+
 ## 2026-12-05 多维公告分类验收
 
 HTTP、CLI、Node 客户端和 MCP 已接入多维分类。服务、CWE、技术栈均可直接作为第一入口。CVE 回归在 WSL 原生文件系统、Node 24.15.0 和 PostgreSQL 18.4 上 **145/145 通过，0 跳过**。用例覆盖双向选择、同一 CVE 经多来源去重、原文范围指针、多组件歧义、CNA 与 ADP 隔离、补充源、分页、更新、撤回和重复迁移。[接口及使用示例](README.md#从任一维度浏览公告分类)

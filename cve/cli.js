@@ -23,7 +23,7 @@ async function main(args = process.argv.slice(2)) {
   const [command, ...rest] = args, opts = options(rest);
   const allowed = {capabilities: [], tree: ['stack','service','product','limit','after'],
     facets: ['by','stack','service','product','cwe','limit','after'],
-    migrate: [], import: ['source','path'], sync: ['source','repo','start','end','id'], full: ['cache'], 'sync-now': ['cache'], 'patch-review': ['file','advisories'], serve: ['port'], query: ['id','q','vendor','product','version','cwe','cpe','kev','include_rejected','limit','after','stack','service','mode'], status: []};
+    migrate: [], import: ['source','path'], sync: ['source','repo','start','end','id'], full: ['cache'], 'sync-now': ['cache'], 'patch-review': ['file','advisories'], serve: ['port','file'], query: ['id','q','vendor','product','version','cwe','cpe','kev','include_rejected','limit','after','stack','service','mode'], status: []};
   if (!allowed[command] || Object.keys(opts).some(k => !allowed[command].includes(k) && !(k === 'local' && command !== 'capabilities'))) throw new Error('INVALID_ARGUMENTS');
   if (command === 'capabilities') {process.stdout.write(`${JSON.stringify(capabilities(), null, 2)}\n`); return;}
   if (opts.local !== undefined && opts.local !== 'true') throw new Error('INVALID_ARGUMENTS');
@@ -33,6 +33,7 @@ async function main(args = process.argv.slice(2)) {
     advisories = require('./patch-review').parseAdvisories(opts.advisories);
     inventory = await require('./software-inventory').readSoftwareInventory(opts.file);
   }
+  if (command === 'serve' && opts.file) inventory = await require('./software-inventory').readSoftwareInventory(opts.file);
   let connectionString = process.env.CVE_DATABASE_URL;
   if (opts.local === 'true' || (!connectionString && ['full', 'sync-now','patch-review'].includes(command))) {
     const role = command === 'migrate' ? 'owner' : ['full','sync-now','import','sync'].includes(command) ? 'ingester' : 'reader';
@@ -76,7 +77,7 @@ async function main(args = process.argv.slice(2)) {
     else if (command === 'facets') result = await browseFacets(pool, opts);
     else if (command === 'query') result = evidenceContext(await search(pool, opts));
     else if (command === 'status') result = await readSyncStatus(pool);
-    else if (command === 'serve') { serve(pool, Number(opts.port || 3100)); keep = true; return; }
+    else if (command === 'serve') { serve(pool, Number(opts.port || 3100), inventory); keep = true; return; }
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   } finally { if (!keep) await pool.end(); }
 }
