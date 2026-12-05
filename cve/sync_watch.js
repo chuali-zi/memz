@@ -13,7 +13,7 @@ const FIRST_RETRY_MS = 30_000;
 // A first import can run for hours. Only time without a progress message counts.
 // The managed fetch itself has a 20-minute timeout.
 const IDLE_MS = 30 * 60_000;
-const progressPhases = new Set(['fetching_source', 'source_ready', 'enumerating', 'importing', 'verifying', 'complete']);
+const progressPhases = new Set(['initializing_cache_legacy', 'fetching_source', 'source_ready', 'enumerating', 'importing', 'verifying', 'complete']);
 const errorCode = value => /^[A-Z][A-Z_0-9]{0,63}$/.test(value) ? value : 'CVE_SYNC_FAILED';
 
 async function killTree(child) {

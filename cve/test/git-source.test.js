@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const {execFile} = require('node:child_process');
+const {execFile, spawn} = require('node:child_process');
+const {once} = require('node:events');
 const {promisify} = require('node:util');
 const exec = promisify(execFile);
 const {prepareSource, enumerateSource, readSourceEntries, hashInventory} = require('../git-source');
@@ -100,6 +101,153 @@ test('prepare cache refuses unrelated repositories and offline misses without cr
   await assert.rejects(fs.stat(path.join(root, 'absent')), {code: 'ENOENT'});
   await fs.mkdir(path.join(root, 'cvelist.git'));
   await assert.rejects(prepareSource(root), /UNOWNED_SOURCE_CACHE/);
+});
+
+// Pause a real process at a filesystem boundary. Its Git runner always stops
+// before doing any work, including network requests.
+async function pausedCreator(t, root, step) {
+  const program = `
+    const [source, root, step] = process.argv.slice(1);
+    const fs = require('node:fs/promises');
+    const pause = () => new Promise(resolve => {
+      process.once('message', resolve);
+      process.send({paused: true});
+    });
+    if (step === 'allocated') {
+      const create = fs.mkdtemp;
+      fs.mkdtemp = async (...args) => { const dir = await create(...args); await pause(); return dir; };
+    } else if (step === 'publishing') {
+      const link = fs.link;
+      fs.link = async (...args) => { await pause(); return link(...args); };
+    }
+    let repo;
+    async function gitRunner(dir) {
+      repo = dir;
+      if (step === 'published') await pause();
+      throw new Error('TEST_GIT_BOUNDARY');
+    }
+    require(source).prepareSource(root, {gitRunner}).catch(error => {
+      process.send({repo, error: error.message}, () => process.disconnect());
+    });
+  `;
+  const child = spawn(process.execPath, ['-e', program, require.resolve('../git-source'), root, step],
+    {stdio: ['ignore','ignore','ignore','ipc'], windowsHide: true});
+  const exited = once(child, 'close');
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+  const [notice] = await once(child, 'message', {signal: AbortSignal.timeout(8000)});
+  assert.deepEqual(notice, {paused: true});
+  return {
+    async kill() { assert.ok(child.kill('SIGKILL')); await exited; },
+    async resume() {
+      const reply = once(child, 'message', {signal: AbortSignal.timeout(8000)});
+      child.send('continue');
+      const [message] = await reply;
+      await exited;
+      return message;
+    }
+  };
+}
+
+async function initializeOffline(root) {
+  let repo;
+  await assert.rejects(prepareSource(root, {gitRunner: async (dir, args) => {
+    repo = dir;
+    if (args[0] === 'fetch') throw new Error('OFFLINE_TEST');
+    try { return (await exec('git', ['-C', dir, ...args], {windowsHide: true})).stdout; }
+    catch { throw new Error('SOURCE_GIT_FAILED'); }
+  }}), /OFFLINE_TEST/);
+  return repo;
+}
+
+test('first cache creation survives process death before and after gitfile publication', async t => {
+  const root = await fixture(t), entry = path.join(root, 'cvelist.git');
+  await (await pausedCreator(t, root, 'allocated')).kill();
+  await assert.rejects(fs.lstat(entry), {code: 'ENOENT'});
+  await (await pausedCreator(t, root, 'publishing')).kill();
+  await assert.rejects(fs.lstat(entry), {code: 'ENOENT'});
+  await (await pausedCreator(t, root, 'published')).kill();
+  assert.ok((await fs.lstat(entry)).isFile());
+  const pointer = await fs.readFile(entry, 'utf8');
+  assert.match(pointer, /^gitdir: \.\/\.memz-cvelist-[A-Za-z0-9]{6,64}\n$/);
+  const target = path.join(root, pointer.slice('gitdir: ./'.length).trimEnd());
+  assert.equal(await fs.readFile(path.join(target, '.memz-cve-source.json'), 'utf8'), marker);
+  await assert.rejects(prepareSource(root, {fetch: false}), /SOURCE_CACHE_FETCH_REQUIRED/);
+  assert.equal(await initializeOffline(root), target);
+  // Native Git can open the new layout via the same public --git-dir path.
+  const probe = await exec('git', ['-C', root, '--git-dir=./cvelist.git', 'rev-parse', '--is-bare-repository'], {windowsHide: true});
+  assert.equal(probe.stdout.trim(), 'true');
+});
+
+test('two simultaneous first-time publishers converge on exactly one marked directory', async t => {
+  const root = await fixture(t);
+  const [first, second] = await Promise.all([pausedCreator(t, root, 'publishing'), pausedCreator(t, root, 'publishing')]);
+  const [winner, other] = await Promise.all([first.resume(), second.resume()]);
+  assert.equal(winner.error, 'TEST_GIT_BOUNDARY');
+  assert.deepEqual(other, winner);
+  assert.deepEqual((await fs.readdir(root)).filter(name => name.startsWith('.memz-cvelist-')), [path.basename(winner.repo)]);
+  assert.deepEqual(await fs.readdir(winner.repo), ['.memz-cve-source.json']);
+});
+
+test('a directory, file or link created just before publication keeps its identity and contents', async t => {
+  for (const kind of ['directory', 'file', 'link']) await t.test(kind, async t => {
+    const root = await fixture(t), entry = path.join(root, 'cvelist.git');
+    const creator = await pausedCreator(t, root, 'publishing');
+    const owner = path.join(root, 'owner-dir');
+    if (kind === 'directory') await fs.mkdir(entry);
+    if (kind === 'file') await fs.writeFile(entry, 'keep this', {flag: 'wx'});
+    if (kind === 'link') { await fs.mkdir(owner); await fs.symlink(owner, entry, 'junction'); }
+    const before = await fs.lstat(entry, {bigint: true});
+    const outcome = await creator.resume();
+    assert.equal(outcome.error, kind === 'link' ? 'SOURCE_SYMLINK_REFUSED' : 'UNOWNED_SOURCE_CACHE');
+    assert.equal((await fs.lstat(entry, {bigint: true})).ino, before.ino);
+    if (kind === 'directory') assert.deepEqual(await fs.readdir(entry), []);
+    if (kind === 'file') assert.equal(await fs.readFile(entry, 'utf8'), 'keep this');
+    if (kind === 'link') {
+      assert.equal(await fs.realpath(entry), await fs.realpath(owner));
+      assert.deepEqual(await fs.readdir(owner), []);
+    }
+    assert.deepEqual((await fs.readdir(root)).filter(name => name.startsWith('.memz-cvelist-')), []);
+  });
+});
+
+test('gitfile resolution refuses a forged path, missing target, link target or unmarked directory', async t => {
+  const root = await fixture(t), entry = path.join(root, 'cvelist.git');
+  for (const pointer of ['gitdir: ../outside', 'gitdir: /absolute', 'gitdir: ./elsewhere', 'gitdir: ./.memz-cvelist-aaaaaa\nextra']) {
+    await fs.writeFile(entry, pointer + '\n');
+    await assert.rejects(prepareSource(root), /UNOWNED_SOURCE_CACHE/);
+  }
+  const child = '.memz-cvelist-aaaaaa';
+  await fs.writeFile(entry, 'gitdir: ./' + child + '\n');
+  await assert.rejects(prepareSource(root), /UNOWNED_SOURCE_CACHE/);
+  const owner = path.join(root, 'owner-target');
+  await fs.mkdir(owner);
+  await fs.symlink(owner, path.join(root, child), 'junction');
+  await assert.rejects(prepareSource(root), /SOURCE_SYMLINK_REFUSED/);
+  await fs.unlink(path.join(root, child));
+  await fs.mkdir(path.join(root, child));
+  await assert.rejects(prepareSource(root), /UNOWNED_SOURCE_CACHE/);
+  assert.deepEqual(await fs.readdir(path.join(root, child)), []);
+});
+
+test('only explicitly unsupported hard links use the observable exclusive-mkdir fallback', async t => {
+  const root = await fixture(t);
+  const fail = code => { throw Object.assign(new Error(code), {code}); };
+  const link = t.mock.method(fs, 'link', () => fail('EPERM'));
+  const phases = [];
+  const options = {progress: event => phases.push(event.phase), gitRunner: () => fail('TEST_GIT_BOUNDARY')};
+  await assert.rejects(prepareSource(root, options), /SOURCE_CACHE_ATOMIC_PUBLISH_FAILED/);
+  await assert.rejects(fs.lstat(path.join(root, 'cvelist.git')), {code: 'ENOENT'});
+  assert.deepEqual(phases, []);
+  link.mock.mockImplementation(() => fail('ENOTSUP'));
+  await assert.rejects(prepareSource(root, options), /TEST_GIT_BOUNDARY/);
+  assert.deepEqual(phases, ['initializing_cache_legacy']);
+  assert.equal(await fs.readFile(path.join(root, 'cvelist.git', '.memz-cve-source.json'), 'utf8'), marker);
+  const fresh = path.join(root, 'other-cache');
+  await assert.rejects(prepareSource(fresh, {...options, progress: async event => {
+    assert.equal(event.phase, 'initializing_cache_legacy');
+    await fs.mkdir(path.join(fresh, 'cvelist.git'));
+  }}), /UNOWNED_SOURCE_CACHE/);
+  assert.deepEqual(await fs.readdir(path.join(fresh, 'cvelist.git')), []);
 });
 
 test('oversized blobs are rejected before reading their payload', async t => {

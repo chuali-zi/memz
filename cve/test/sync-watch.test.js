@@ -33,10 +33,12 @@ test('watcher runs the normal local ingester regardless of the inherited databas
 test('only accepts successful verified CLI results, and only relays selected progress fields', async () => {
   const events = [];
   const output = 'console.log(' + JSON.stringify(JSON.stringify(result)) + ');';
-  const snapshot = await childTest("console.error(JSON.stringify({phase:'importing',processed:1,extra:'private'}));" + output,
+  const snapshot = await childTest("console.error(JSON.stringify({phase:'initializing_cache_legacy'}));" +
+    "console.error(JSON.stringify({phase:'importing',processed:1,extra:'private'}));" + output,
     {report: event => events.push(event)});
   assert.deepEqual(snapshot, {commit, total: 3, resumed: false});
-  assert.deepEqual(events, [{event: 'sync_progress', phase: 'importing', processed: 1}]);
+  assert.deepEqual(events, [{event: 'sync_progress', phase: 'initializing_cache_legacy'},
+    {event: 'sync_progress', phase: 'importing', processed: 1}]);
   for (const body of ['null', '{}', JSON.stringify({...result, snapshot: {...result.snapshot, verified: false}})]) {
     await assert.rejects(childTest('console.log(' + JSON.stringify(body) + ')'), /CVE_SYNC_INVALID_RESULT/);
   }

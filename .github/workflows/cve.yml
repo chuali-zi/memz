@@ -13,7 +13,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node --test cve/test/sync-watch.test.js
+      - run: node --test cve/test/git-source.test.js cve/test/sync-watch.test.js
       - name: Preview the login task without registering it
         shell: powershell
         run: |

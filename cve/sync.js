@@ -49,7 +49,16 @@ function createDownloader({fetchImpl = fetch, wait = pause, apiKey = process.env
   };
 }
 async function withSyncLock(pool, source, fn) {
-  const lock = await pool.connect();
+  // There is no sync_runs row until a database connection exists. Give the
+  // watcher a diagnostic it can log without exposing driver messages or URLs.
+  let lock;
+  try {
+    lock = await pool.connect();
+  } catch (error) {
+    if (error.code === '28P01' || error.code === '28000') throw new Error('SYNC_DATABASE_AUTH_FAILED');
+    if (error.code === '3D000') throw new Error('SYNC_DATABASE_NOT_FOUND');
+    throw new Error('SYNC_DATABASE_CONNECTION_FAILED');
+  }
   try {
     const acquired = (await lock.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) ok', [`cve-sync:${source}`])).rows[0].ok;
     if (!acquired) throw new Error('SYNC_BUSY');

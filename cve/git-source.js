@@ -8,6 +8,8 @@ const {once} = require('node:events');
 const execute = promisify(execFile);
 const OFFICIAL_URL = 'https://github.com/CVEProject/cvelistV5.git';
 const MARKER = '.memz-cve-source.json';
+const markerContents = JSON.stringify({tool: 'memz-cvelist-cache', version: 1, remote: OFFICIAL_URL});
+const CACHE_PREFIX = '.memz-cvelist-';
 const OID = /^[a-f0-9]{40}$/;
 const MAX_FILE = 64 * 1024 * 1024;
 
@@ -38,22 +40,88 @@ async function markerValue(repo) {
     if (value.tool !== 'memz-cvelist-cache' || value.version !== 1 || value.remote !== OFFICIAL_URL) throw new Error();
   } catch { throw new Error('UNOWNED_SOURCE_CACHE'); }
 }
+async function resolveCacheEntry(entry) {
+  let stat;
+  try { stat = await fs.lstat(entry); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  if (stat.isSymbolicLink()) throw new Error('SOURCE_SYMLINK_REFUSED');
+  if (stat.isDirectory()) return entry; // Original directory layout; checked by markerValue.
+  if (!stat.isFile() || stat.size > 128) throw new Error('UNOWNED_SOURCE_CACHE');
+  const content = await fs.readFile(entry, 'utf8');
+  const match = /^gitdir: \.\/(\.memz-cvelist-[A-Za-z0-9]{6,64})\n$/.exec(content);
+  if (!match || match[0] !== content) throw new Error('UNOWNED_SOURCE_CACHE');
+  const repo = path.join(path.dirname(entry), match[1]);
+  await noSymlinkAncestors(repo);
+  // A dangling pointer is an existing entry, never permission to overwrite it.
+  try { if (!(await fs.lstat(repo)).isDirectory()) throw new Error(); }
+  catch { throw new Error('UNOWNED_SOURCE_CACHE'); }
+  return repo;
+}
+
+async function createLegacyCache(entry, progress) {
+  await progress({phase: 'initializing_cache_legacy'});
+  try { await fs.mkdir(entry); }
+  catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    const winner = await resolveCacheEntry(entry);
+    if (!winner) throw new Error('SOURCE_CACHE_ATOMIC_PUBLISH_FAILED');
+    return winner;
+  }
+  // This compatibility path cannot recover a crash before the marker write.
+  // Only a successful exclusive mkdir authorizes adding the ownership marker.
+  await fs.writeFile(path.join(entry, MARKER), markerContents, {flag: 'wx', mode: 0o600});
+  return entry;
+}
+
+async function publishCacheEntry(entry, progress) {
+  const parent = path.dirname(entry);
+  await fs.mkdir(parent, {recursive: true});
+  await noSymlinkAncestors(parent);
+  const repo = await fs.mkdtemp(path.join(parent, CACHE_PREFIX));
+  const marker = path.join(repo, MARKER), pointer = path.join(repo, '.memz-gitfile');
+  const created = [];
+  let published = false;
+  async function writeNew(file, text) {
+    const handle = await fs.open(file, 'wx', 0o600);
+    created.push(file);
+    try { await handle.writeFile(text); }
+    finally { await handle.close(); }
+  }
+  try {
+    await writeNew(marker, markerContents);
+    await writeNew(pointer, 'gitdir: ./' + path.basename(repo) + '\n');
+    // link publishes a complete Git-compatible file or leaves the destination
+    // untouched. In particular, POSIX rename could replace an unrelated empty directory.
+    try { await fs.link(pointer, entry); }
+    catch (error) {
+      const winner = await resolveCacheEntry(entry);
+      if (winner) return winner;
+      if (['ENOSYS', 'ENOTSUP', 'EOPNOTSUPP'].includes(error.code)) {
+        return await createLegacyCache(entry, progress);
+      }
+      throw new Error('SOURCE_CACHE_ATOMIC_PUBLISH_FAILED');
+    }
+    published = true;
+    return repo;
+  } finally {
+    // Only remove file names we created exclusively in this invocation's
+    // private directory. Unpublished directories left by a crash are ignored.
+    for (const file of created) {
+      if (!published || file !== marker) await fs.unlink(file);
+    }
+    if (!published) await fs.rmdir(repo);
+  }
+}
 // The caller holds the database source lock across cache preparation and import.
 // gitRunner is an injectable process boundary for offline tests, never a CLI option.
 async function prepareSourceInner(cacheRoot, {progress = () => {}, gitRunner = runGit, fetch: fetchEnabled = true} = {}) {
   if (!cacheRoot || typeof cacheRoot !== 'string') throw new Error('INVALID_SOURCE_CACHE');
-  const repo = path.join(path.resolve(cacheRoot), 'cvelist.git');
-  await noSymlinkAncestors(repo);
-  if (!fetchEnabled) {
-    try { if (!(await fs.lstat(repo)).isDirectory()) throw new Error(); }
-    catch { throw new Error('SOURCE_CACHE_FETCH_REQUIRED'); }
-  }
-  if (fetchEnabled) {
-    await fs.mkdir(path.dirname(repo), {recursive: true});
-    try {
-      await fs.mkdir(repo);
-      await fs.writeFile(path.join(repo, MARKER), JSON.stringify({tool: 'memz-cvelist-cache', version: 1, remote: OFFICIAL_URL}), {flag: 'wx'});
-    } catch (error) { if (error.code !== 'EEXIST') throw error; }
+  const entry = path.join(path.resolve(cacheRoot), 'cvelist.git');
+  await noSymlinkAncestors(entry);
+  let repo = await resolveCacheEntry(entry);
+  if (!repo) {
+    if (!fetchEnabled) throw new Error('SOURCE_CACHE_FETCH_REQUIRED');
+    repo = await publishCacheEntry(entry, progress);
   }
   await markerValue(repo);
   // A marked directory may be left behind by interruption before git init/remote add.

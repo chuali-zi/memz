@@ -18,6 +18,14 @@
 
 本次未在持久主库执行抓取或迁移。下文的 421,868 条及其提交仅对应 11 月 10 日的核验。长期运行、真实上游传播滞后、备份恢复仍需独立的运行证据。部署和故障信号见[持续更新与故障恢复](../docs/cve-persistent-runtime.md#持续更新与故障恢复)。
 
+## 2026-12-05 本机隔离故障演练
+
+通过真实 CLI 启动更新器，在临时 PostgreSQL 18.4 创建独立 reader 和 ingester，用本地 Git 上游发布两次合成提交。移走上游后，更新器记录 `SOURCE_GIT_FAILED`，读者仍能查到已核验的提交 A。恢复上游后，从 `sync_retry` 到同一进程下一次 `sync_started` 实测 **30,009 毫秒**。更新器核验了提交 B 的两条记录，接到 SIGTERM 后输出 `watch_stopped` 并正常退出。自动回归另核对了 Git 对象、数据库中的原始记录、历史证据、清单哈希，以及重复处理 B 时的幂等性。测试结束后已关闭临时库和进程，未注册 Windows 服务或登录任务。
+
+另复现了首次初始化缓存时进程退出会留下空目录、下次因 `UNOWNED_SOURCE_CACHE` 无法继续的问题。支持硬链接的卷现先写所有权标记，再原子发布 Git 指针。回归测试在三个初始化阶段实际终止子进程，并检查下一次运行能继续。无硬链接卷的回退条件与恢复限制见[首次建立来源缓存](../docs/cve-persistent-runtime.md#首次建立来源缓存)。
+
+本次定稿在 WSL 原生文件系统、Node 24.15.0、PostgreSQL 18.4 运行 CVE 全套回归，**118/118 通过**。Windows 原生运行另有 **67 项通过、7 项因未配置测试数据库而跳过、0 项失败**。这些数字描述本次测试环境和数据，不代表生产负载或实际部署结果。
+
 ## 2026-11-09～10 持久全量主库实现
 
 - 增加独立 `memz-cve` Compose 项目、PG16 `memz_cve` 库及 `127.0.0.1:5433` 入口。PGDATA 绑定 `D:\race\shujuku\data\cve\postgres`，来源缓存与私有随机凭据保存在被忽略的 `data/cve/`；不把数据、缓存或凭据纳入代码提交。reader / ingester / owner 分离，读取智能体使用 reader；reader 可读同步元数据，ingester 可追加 observations、维护 records/facets/source_files，但不能 UPDATE/DELETE 历史 observations。

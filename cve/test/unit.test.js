@@ -3,10 +3,17 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {normalize, unpack, digest, date} = require('../normalize');
 const {parseQuery, buildQuery, evidenceContext} = require('../query');
-const {createDownloader, nvdWindow} = require('../sync');
+const {createDownloader, nvdWindow, withSyncLock} = require('../sync');
 const {baseURL, readContext} = require('../client');
 const {options} = require('../cli');
 const cve = require('./fixtures/cve5.json'), nvd = require('./fixtures/nvd.json'), ghsa = require('./fixtures/ghsa.json'), kev = require('./fixtures/kev.json');
+test('a sync can identify a database outage before it can write a run record', async () => {
+  for (const [code, diagnostic] of [['ECONNREFUSED', 'SYNC_DATABASE_CONNECTION_FAILED'],
+    ['28P01', 'SYNC_DATABASE_AUTH_FAILED'], ['28000', 'SYNC_DATABASE_AUTH_FAILED'], ['3D000', 'SYNC_DATABASE_NOT_FOUND']]) {
+    const pool = {connect: async () => { throw Object.assign(new Error('private connection details'), {code}); }};
+    await assert.rejects(withSyncLock(pool, 'cvelist', assert.fail), {message: diagnostic});
+  }
+});
 test('CVE5 CNA + ADP references deduplicate while ranges, scores and languages survive', () => {
   const record = normalize('cvelist', cve)[0];
   assert.equal(record.cve_id, 'CVE-2099-10001'); assert.equal(record.descriptions.length, 2);
