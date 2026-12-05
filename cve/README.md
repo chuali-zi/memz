@@ -2,6 +2,19 @@
 
 Memz 为智能体提供本地、可回查的公开漏洞资料。2026-12-05 起，首要产品用例是从不完整的软件清单描述（如 Nginx 加版本）找到与补丁核查相关的历史公告与适用条件。本文说明可运行的接口；自然语言输入和按版本依据排序尚待实现。数据保存在独立的 `cve` schema。[产品验收要求](../docs/cve-product-direction.md) · [现行检索树契约](../docs/cve-retrieval-tree.md)
 
+## 从任一维度浏览公告分类
+
+通过 `GET /api/cve/facets` 浏览本地已发布公告。根目录提供服务、漏洞类型和技术栈三个入口。SQL 注入属于 CWE-89，跨站脚本（XSS）属于 CWE-79，NGINX 属于服务名称。以下请求可直接在本机服务上使用。
+
+| 想浏览的内容 | 请求 |
+| --- | --- |
+| 所有一级入口 | `GET /api/cve/facets` |
+| 按产品名查看名为 nginx 的服务，区分厂商 | `GET /api/cve/facets?by=service&product=nginx` |
+| 查看 XSS 公告涉及的服务 | `GET /api/cve/facets?by=service&cwe=CWE-79` |
+| 查看 SQL 注入分类的公告编号 | `GET /api/cve/facets?by=cve&cwe=CWE-89` |
+
+跟随节点的 `next_query` 继续选维度，或用 `cve_query` 直接列出该节点的公告。服务和 CWE 都选定后，两种选择顺序返回相同的去重 CVE 集合。根和中间页也提供 `records_query`。MCP 使用 `cve_browse_facets`，Node 客户端使用 `readFacets`，CLI 示例为 `node scripts/cve_cli.js facets --by cwe --local true`。升级既有数据库前请阅读[索引、来源归属与迁移说明](../docs/cve-retrieval-tree.md#多维公告分类)。
+
 ## 从技术栈到可回查的漏洞知识
 
 CVE-ID 是精确标识；CWE 是弱点分类，一个 CWE 可以对应许多 CVE，不能把分类本身当作某个具体漏洞。厂商/产品、包生态、版本区间、CPE 的 AND/OR 条件、撤回状态、更新时间与来源都需要结构化保存。向量相似度不能证明某版本受影响，也不适合承担这些字段的唯一检索职责。
@@ -215,7 +228,7 @@ Node 客户端提供 `readCapabilities({})`、`readSyncStatus({})`、`readTree({
 }
 ```
 
-MCP 暴露五个只读工具：`cve_capabilities`、`cve_sync_status`、`cve_browse_tree`、`cve_read_context`、`cve_read_observation`。从 capabilities 的空参数调用开始，用 `cve_sync_status {}` 确认资料覆盖与更新状态，再原样跟随树节点；完整顺序示例见 [智能体接入指南](../docs/cve-agent-guide.md)。输入对应各自查询参数，`limit` 为整数、两个布尔过滤为 boolean，observation `id` 为字符串。MCP 不持有 DB 连接或模型 key，不导入、改事实、批准候选或执行检测动作。
+MCP 提供六个只读工具。用 `cve_capabilities` 发现入口，`cve_sync_status` 读取资料覆盖与更新时间，`cve_browse_facets` 从任一分类维度开始浏览，`cve_browse_tree` 访问原有的固定层级树。`cve_read_context` 和 `cve_read_observation` 分别读取摘要和固定来源原文。[智能体接入指南](../docs/cve-agent-guide.md)
 
 `D:\projects2\pentest-tools` 的现有 TypeScript 工作台资料检索位于 `workbench/src/knowledge/tools.ts`，agent 工具及只读分类由 `workbench/src/agent/session.ts` 组装。2026-11-08曾进行只读核对；该项目尚未注册此工具，也未进行真实模型/渗透任务联调。后续由其控制器调用本机 HTTP 客户端/适配器，把工具显式列为只读并保留来源回执，容器不直接持有数据库凭据。MCP 入口可先供支持 MCP 的客户端独立使用。
 

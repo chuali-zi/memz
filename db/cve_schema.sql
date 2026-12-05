@@ -88,12 +88,127 @@ ALTER TABLE cve.facets ALTER COLUMN state SET NOT NULL;
 CREATE INDEX IF NOT EXISTS cve_facets_tree ON cve.facets(stack,service,cwe,cve_id);
 CREATE INDEX IF NOT EXISTS cve_facets_product ON cve.facets(product,vendor,cve_id);
 CREATE INDEX IF NOT EXISTS cve_facets_cwe ON cve.facets(cwe,cve_id);
+
+-- An observation can supply independent service and weakness tags without
+-- specifying which service has which weakness. Record one source witness only
+-- for pairs attributable to a single named component in the same scope.
+CREATE OR REPLACE FUNCTION cve.catalog_named(label text) RETURNS boolean
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $fn$
+  SELECT coalesce(lower(btrim(label)), '') NOT IN
+    ('', '*', '-', 'n/a', 'na', 'none', 'unknown', 'unspecified', 'not specified', 'not applicable',
+     'multiple', 'various', 'all')
+$fn$;
+-- Discard an explicitly excluded component only when every declared status
+-- agrees. Unknown, missing and malformed statuses must preserve ambiguity.
+CREATE OR REPLACE FUNCTION cve.catalog_excluded_component(component jsonb) RETURNS boolean
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $fn$
+  SELECT coalesce(component->>'defaultStatus'='unaffected',false) AND
+    (NOT (component ? 'versions') OR (jsonb_typeof(component->'versions')='array' AND NOT EXISTS (
+      SELECT FROM jsonb_array_elements(CASE WHEN jsonb_typeof(component->'versions')='array'
+        THEN component->'versions' ELSE '[]'::jsonb END) v
+      WHERE jsonb_typeof(v->'version') IS DISTINCT FROM 'string' OR btrim(v->>'version')=''
+        OR v->>'status' IS DISTINCT FROM 'unaffected'
+        OR (v ? 'changes' AND (jsonb_typeof(v->'changes') IS DISTINCT FROM 'array' OR EXISTS (
+          SELECT FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v->'changes')='array'
+            THEN v->'changes' ELSE '[]'::jsonb END) ch
+          WHERE jsonb_typeof(ch->'at') IS DISTINCT FROM 'string' OR btrim(ch->>'at')=''
+            OR ch->>'status' IS DISTINCT FROM 'unaffected'
+        )))
+    )))
+$fn$;
+CREATE OR REPLACE FUNCTION cve.catalog_pairs(provider text, raw_doc jsonb, document jsonb)
+RETURNS TABLE(service text, cwe text, scope text)
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog AS $fn$
+  WITH containers AS (
+    SELECT '/containers/cna' path, raw_doc#>'{containers,cna}' item
+    UNION ALL
+    SELECT '/containers/adp/' || (a.n-1), a.item
+    FROM jsonb_array_elements(CASE WHEN jsonb_typeof(raw_doc#>'{containers,adp}')='array'
+      THEN raw_doc#>'{containers,adp}' ELSE '[]'::jsonb END) WITH ORDINALITY a(item,n)
+  ), scopes AS (
+    SELECT path,
+      (SELECT jsonb_agg(a) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(item->'affected')='array'
+         THEN item->'affected' ELSE '[]'::jsonb END) a WHERE NOT cve.catalog_excluded_component(a)) affected,
+      (SELECT jsonb_agg(coalesce(d->>'cweId', substring(d->>'description' FROM '^(CWE-[0-9]{1,10})(?:$|[ :])')))
+       FROM jsonb_path_query(item, 'strict $.problemTypes[*].descriptions[*]', '{}', true) d) cwes
+    FROM containers
+    WHERE provider IN ('cvelist','circl') AND raw_doc->>'dataType'='CVE_RECORD'
+      AND jsonb_typeof(item->'affected')='array'
+    UNION ALL
+    -- These source formats assign CWEs at bulletin level. They only yield
+    -- a pair when the bulletin identifies a single component.
+    SELECT CASE WHEN provider='kev' THEN '/cwes' WHEN provider='ghsa' THEN '/database_specific/cwe_ids'
+                WHEN raw_doc ? 'cve' THEN '/cve/weaknesses' ELSE '/weaknesses' END,
+      document->'affected', document->'cwes'
+    WHERE (provider='kev' AND raw_doc ? 'cveID')
+       OR (provider='ghsa' AND (SELECT count(DISTINCT value) FROM jsonb_array_elements_text(
+               CASE WHEN jsonb_typeof(raw_doc->'aliases')='array' THEN raw_doc->'aliases' ELSE '[]'::jsonb END)
+               WHERE value ~ '^CVE-[0-9]{4}-[0-9]{4,}$')=1)
+       OR (provider IN ('nvd','circl') AND coalesce(raw_doc->'cve',raw_doc) ? 'weaknesses')
+  )
+  SELECT f.service, f.cwe, min(s.path COLLATE "C")
+  FROM scopes s CROSS JOIN LATERAL cve.facets_for(jsonb_build_object(
+    'affected',coalesce(s.affected,'[]'::jsonb),'cwes',coalesce(s.cwes,'[]'::jsonb))) f
+  WHERE s.cwes IS NOT NULL AND s.cwes <> '[]'::jsonb
+    AND f.cwe <> 'unclassified' AND cve.catalog_named(f.product) AND cve.catalog_named(f.vendor)
+    AND (SELECT count(DISTINCT jsonb_build_array(lower(btrim(a->>'vendor')),lower(btrim(a->>'product')),
+             a->'packageName',a->'collectionURL',a->'package'))
+         FROM jsonb_array_elements(s.affected) a)=1
+  GROUP BY f.service,f.cwe
+$fn$;
+
+-- The offline upgrade may have a full historic corpus. Compute witnesses from
+-- immutable originals once. Keep indexes and the new projection atomic with
+-- the schema change; ordinary readers never reconstruct pairs from JSONB.
+SET LOCAL statement_timeout = 0;
+DO $migration$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid='cve.facets'::regclass
+      AND attname='catalog_scope' AND NOT attisdropped) THEN
+    ALTER TABLE cve.facets ADD COLUMN catalog_scope text NOT NULL DEFAULT '';
+    UPDATE cve.facets f SET catalog_scope=p.scope
+    FROM cve.records r JOIN cve.observations o ON o.id=r.observation_id
+      CROSS JOIN LATERAL cve.catalog_pairs(r.source,o.raw,r.normalized) p
+    WHERE (f.source,f.source_id,f.cve_id,f.service,f.cwe)=(r.source,r.source_id,r.cve_id,p.service,p.cwe);
+  END IF;
+END
+$migration$;
+CREATE INDEX IF NOT EXISTS cve_catalog_service ON cve.facets(service,cve_id) WHERE state='PUBLISHED';
+CREATE INDEX IF NOT EXISTS cve_catalog_pair_cwe ON cve.facets(cwe,service,cve_id) WHERE catalog_scope<>'';
+SET LOCAL statement_timeout = '60s';
+
+-- Keep this relation inlinable. The chosen kind prunes unused UNION arms.
+CREATE OR REPLACE FUNCTION cve.catalog_memberships()
+RETURNS TABLE(kind text,source text,source_id text,cve_id text,observation_id bigint,state text,
+              stack text,service text,vendor text,product text,ecosystem text,cwe text,scope text)
+LANGUAGE sql STABLE PARALLEL SAFE AS $fn$
+  SELECT 'service',f.source,f.source_id,f.cve_id,f.observation_id,f.state,
+         f.stack,f.service,f.vendor,f.product,f.ecosystem,NULL::text,NULL::text
+  FROM cve.facets f WHERE cve.catalog_named(f.product)
+  UNION ALL
+  SELECT 'service',f.source,f.source_id,f.cve_id,f.observation_id,f.state,
+         NULL,NULL,NULL,NULL,NULL,NULL,NULL
+  FROM cve.facets f WHERE NOT cve.catalog_named(f.product)
+  UNION ALL
+  SELECT 'cwe',f.source,f.source_id,f.cve_id,f.observation_id,f.state,
+         NULL,NULL,NULL,NULL,NULL,f.cwe,NULL
+  FROM cve.facets f WHERE f.cwe<>'unclassified'
+  UNION ALL
+  SELECT 'pair',f.source,f.source_id,f.cve_id,f.observation_id,f.state,
+         f.stack,f.service,f.vendor,f.product,f.ecosystem,f.cwe,f.catalog_scope
+  FROM cve.facets f WHERE f.catalog_scope<>''
+$fn$;
 CREATE OR REPLACE FUNCTION cve.refresh_facets() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog AS $fn$
 BEGIN
   DELETE FROM cve.facets WHERE source=NEW.source AND source_id=NEW.source_id AND cve_id=NEW.cve_id;
-  INSERT INTO cve.facets(source,source_id,cve_id,observation_id,state,stack,service,vendor,product,ecosystem,cwe)
-    SELECT NEW.source,NEW.source_id,NEW.cve_id,NEW.observation_id,NEW.normalized->>'state',f.* FROM cve.facets_for(NEW.normalized) f;
+  INSERT INTO cve.facets(source,source_id,cve_id,observation_id,state,stack,service,vendor,product,ecosystem,cwe,catalog_scope)
+    WITH pairs AS MATERIALIZED (
+      SELECT p.* FROM cve.observations o CROSS JOIN LATERAL cve.catalog_pairs(NEW.source,o.raw,NEW.normalized) p
+      WHERE o.id=NEW.observation_id
+    )
+    SELECT NEW.source,NEW.source_id,NEW.cve_id,NEW.observation_id,NEW.normalized->>'state',f.*,coalesce(p.scope,'')
+    FROM cve.facets_for(NEW.normalized) f LEFT JOIN pairs p USING(service,cwe);
   RETURN NEW;
 END
 $fn$;
@@ -101,11 +216,15 @@ $fn$;
 CREATE OR REPLACE TRIGGER cve_refresh_facets AFTER INSERT OR UPDATE OF normalized,observation_id ON cve.records
   FOR EACH ROW EXECUTE FUNCTION cve.refresh_facets();
 -- Backfill pre-tree databases without changing observations, records or source checkpoints.
-INSERT INTO cve.facets(source,source_id,cve_id,observation_id,state,stack,service,vendor,product,ecosystem,cwe)
-  SELECT r.source,r.source_id,r.cve_id,r.observation_id,r.normalized->>'state',f.*
-  FROM cve.records r CROSS JOIN LATERAL cve.facets_for(r.normalized) f
+SET LOCAL statement_timeout = 0;
+INSERT INTO cve.facets(source,source_id,cve_id,observation_id,state,stack,service,vendor,product,ecosystem,cwe,catalog_scope)
+  SELECT r.source,r.source_id,r.cve_id,r.observation_id,r.normalized->>'state',f.*,coalesce(p.scope,'')
+  FROM cve.records r JOIN cve.observations o ON o.id=r.observation_id
+  CROSS JOIN LATERAL cve.facets_for(r.normalized) f
+  LEFT JOIN LATERAL cve.catalog_pairs(r.source,o.raw,r.normalized) p ON (f.service,f.cwe)=(p.service,p.cwe)
   WHERE NOT EXISTS (SELECT 1 FROM cve.facets old WHERE old.source=r.source AND old.source_id=r.source_id AND old.cve_id=r.cve_id)
   ON CONFLICT DO NOTHING;
+SET LOCAL statement_timeout = '60s';
 -- Keep the watermark even when a GHSA removes its final CVE alias.
 CREATE TABLE IF NOT EXISTS cve.source_state (
   source text NOT NULL,

@@ -124,7 +124,7 @@ test('isolated PostgreSQL tree discovery, evidence navigation and projection lif
         mcp = new Client({name:'tree-fixture',version:'1.0.0'});
         await mcp.connect(new StdioClientTransport({command:process.execPath,args:[path.join(__dirname,'..','..','scripts','cve_mcp.js')],env:{...process.env,CVE_BASE_URL:base},stderr:'pipe'}));
         const tools = (await mcp.listTools()).tools;
-        assert.deepEqual(tools.map(x => x.name),['cve_capabilities','cve_browse_tree','cve_read_context','cve_read_observation','cve_sync_status']);
+        assert.deepEqual(tools.map(x => x.name),['cve_capabilities','cve_browse_tree','cve_read_context','cve_read_observation','cve_sync_status','cve_browse_facets']);
         assert.ok(tools.every(x => x.annotations.readOnlyHint && !x.annotations.destructiveHint));
         const call = async (name,args = {}) => {
           const response = await mcp.callTool({name,arguments:args});
@@ -132,6 +132,11 @@ test('isolated PostgreSQL tree discovery, evidence navigation and projection lif
           return JSON.parse(response.content[0].text);
         };
         assert.equal((await call('cve_capabilities')).domain,'vulnerability_knowledge_and_cve_details');
+        const catalog = await call('cve_browse_facets',{by:'cwe'});
+        assert.equal(catalog.schema,'memz.cve.facets.v1');
+        assert.ok(catalog.nodes.some(node => node.key === 'CWE-89'));
+        const bulletinPage = await call('cve_browse_facets',{by:'cve',cwe:'CWE-89',limit:1});
+        assert.equal(bulletinPage.nodes.length,1);
         const root = await call('cve_browse_tree');
         const services = await call('cve_browse_tree',root.nodes.find(n => n.key === 'web').next_query);
         const weaknesses = await call('cve_browse_tree',services.nodes.find(n => n.vendor === 'vendor a').next_query);

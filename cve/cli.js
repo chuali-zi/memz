@@ -9,6 +9,7 @@ const {search, evidenceContext} = require('./query');
 const {serve} = require('./server');
 const {capabilities} = require('./taxonomy');
 const {browseTree} = require('./tree');
+const {browseFacets} = require('./facet-browser');
 const {syncManaged, readSyncStatus} = require('./managed-sync');
 function options(args) {
   const out = {};
@@ -20,7 +21,9 @@ function options(args) {
 }
 async function main(args = process.argv.slice(2)) {
   const [command, ...rest] = args, opts = options(rest);
-  const allowed = {capabilities: [], tree: ['stack','service','product','limit','after'], migrate: [], import: ['source','path'], sync: ['source','repo','start','end','id'], full: ['cache'], 'sync-now': ['cache'], 'patch-review': ['file','advisories'], serve: ['port'], query: ['id','q','vendor','product','version','cwe','cpe','kev','include_rejected','limit','after','stack','service','mode'], status: []};
+  const allowed = {capabilities: [], tree: ['stack','service','product','limit','after'],
+    facets: ['by','stack','service','product','cwe','limit','after'],
+    migrate: [], import: ['source','path'], sync: ['source','repo','start','end','id'], full: ['cache'], 'sync-now': ['cache'], 'patch-review': ['file','advisories'], serve: ['port'], query: ['id','q','vendor','product','version','cwe','cpe','kev','include_rejected','limit','after','stack','service','mode'], status: []};
   if (!allowed[command] || Object.keys(opts).some(k => !allowed[command].includes(k) && !(k === 'local' && command !== 'capabilities'))) throw new Error('INVALID_ARGUMENTS');
   if (command === 'capabilities') {process.stdout.write(`${JSON.stringify(capabilities(), null, 2)}\n`); return;}
   if (opts.local !== undefined && opts.local !== 'true') throw new Error('INVALID_ARGUMENTS');
@@ -70,6 +73,7 @@ async function main(args = process.argv.slice(2)) {
         result = await withSyncLock(pool, 'circl', async counts => Object.assign(counts, await importDocument(pool, 'circl', await createDownloader()(`https://vulnerability.circl.lu/api/vulnerability/${opts.id}`))));
       } else throw new Error('INVALID_ARGUMENTS');
     } else if (command === 'tree') result = await browseTree(pool, opts);
+    else if (command === 'facets') result = await browseFacets(pool, opts);
     else if (command === 'query') result = evidenceContext(await search(pool, opts));
     else if (command === 'status') result = await readSyncStatus(pool);
     else if (command === 'serve') { serve(pool, Number(opts.port || 3100)); keep = true; return; }

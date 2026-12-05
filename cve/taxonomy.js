@@ -28,7 +28,8 @@ function capabilities() {
     taxonomy_version: 1, stacks, product_aliases: aliases,
     data_status: {path: '/api/cve/sync-status', tool: 'cve_sync_status',
       purpose: 'Check the last verified official snapshot, pending progress and independent supplemental-source coverage before relying on an empty result.'},
-    modes: {tree: {enabled: true}, structured: {enabled: true}, lexical: {enabled: true, semantics: 'simple_all_terms'},
+    modes: {tree: {enabled: true}, facets: {enabled: true, path: '/api/cve/facets', tool: 'cve_browse_facets',
+      dimensions: ['stack','service','cwe'], membership: 'cve'}, structured: {enabled: true}, lexical: {enabled: true, semantics: 'simple_all_terms'},
       natural_language: {enabled: false, status: 'reserved', error: 'RETRIEVAL_MODE_NOT_IMPLEMENTED'}},
     workflow: [
       {step: 'discover', tool: 'cve_capabilities', path: '/api/cve/capabilities'},
@@ -36,12 +37,14 @@ function capabilities() {
       {step: 'follow_node_context_query', tool: 'cve_read_context', path: '/api/cve/context'},
       {step: 'read_complete_version_and_configuration_evidence', tool: 'cve_read_observation', path: '/api/cve/observations/:id'}
     ],
-    examples: [{tool: 'cve_browse_tree', input: {}}, {tool: 'cve_browse_tree', input: {stack: 'web', product: 'ngix'}},
+    examples: [{tool: 'cve_browse_facets', input: {by: 'service'}}, {tool: 'cve_browse_facets', input: {by: 'service', cwe: 'XSS'}},
+      {tool: 'cve_browse_tree', input: {}}, {tool: 'cve_browse_tree', input: {stack: 'web', product: 'ngix'}},
       {tool: 'cve_read_context', input: {id: 'CVE-2021-44228', include_rejected: true}},
       {tool: 'cve_read_context', input: {cwe: 'CWE-89'}}],
     limits: {default_limit: 10, max_limit: 50, context_bytes: 65536, observation_bytes: 16777216,
       snapshots: 'one_request_only', coverage: 'locally_imported_records_only', version_verdict: false},
     guidance: [
+      'Use cve_browse_facets to browse the bulletin catalog by service, weakness or stack in any order and count distinct CVEs.',
       'Start at the tree when only a technology or service is known. Follow returned next_query/context_query objects; service IDs are opaque.',
       'SQL databases are a stack; SQL injection is CWE-89 and may appear in any stack.',
       'Tree classification is navigation policy. Other/unclassified preserves unmapped products and missing CWEs.',

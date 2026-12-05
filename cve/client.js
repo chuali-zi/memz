@@ -1,6 +1,7 @@
 'use strict';
 const {parseQuery} = require('./query');
 const {parseTreeQuery} = require('./tree');
+const {parseFacetQuery} = require('./facet-browser');
 function baseURL(value = 'http://127.0.0.1:3100') {
   let url;
   try { url = new URL(value); } catch { throw new Error('INVALID_CVE_BASE_URL'); }
@@ -59,6 +60,12 @@ async function readTree(input = {}, options) {
   return request('/api/cve/tree', query, options, 65536,
     value => value?.schema === 'memz.cve.tree.v1' && value.untrusted_data === true && Array.isArray(value.nodes));
 }
+async function readFacets(input = {}, options) {
+  const query = wireInput(input);
+  parseFacetQuery(query);
+  return request('/api/cve/facets', query, options, 262144,
+    value => value?.schema === 'memz.cve.facets.v1' && value.untrusted_data === true && Array.isArray(value.nodes));
+}
 async function readObservation(input, options) {
   const query = wireInput(input);
   if (Object.keys(query).length !== 1 || typeof query.id !== 'string' || !/^[1-9]\d{0,17}$/.test(query.id)) throw new Error('INVALID_QUERY');
@@ -66,4 +73,4 @@ async function readObservation(input, options) {
     value => value?.untrusted_data === true && String(value.observation?.id) === query.id &&
       value.observation?.raw && typeof value.observation.raw === 'object' && value.observation?.normalized);
 }
-module.exports = {baseURL, readContext, readCapabilities, readTree, readObservation, readSyncStatus};
+module.exports = {baseURL, readContext, readCapabilities, readTree, readFacets, readObservation, readSyncStatus};

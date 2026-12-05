@@ -6,6 +6,7 @@ const {CVE_ID} = require('./normalize');
 const {transaction} = require('./store');
 const {capabilities} = require('./taxonomy');
 const {browseTree} = require('./tree');
+const {browseFacets} = require('./facet-browser');
 const {readSyncStatus} = require('./managed-sync');
 const MAX_HTTP_DATABASE_READS = 4;
 const readsBusy = new Error('CVE_READ_CAPACITY_EXCEEDED');
@@ -51,12 +52,13 @@ function createApp(databasePool) {
     return res.type('json').send(body);
   }
   app.get('/health/ready', async (req, res) => {
-    await transaction(pool, c => c.query('SELECT 1 FROM cve.records r LEFT JOIN cve.facets f USING(source,source_id,cve_id) LIMIT 1'), {readOnly: true});
+    await transaction(pool, c => c.query('SELECT f.catalog_scope FROM cve.records r LEFT JOIN cve.facets f USING(source,source_id,cve_id) LIMIT 1'), {readOnly: true});
     res.json({ready: true});
   });
   app.get('/api/cve/capabilities', (req, res) => Object.keys(req.query).length
     ? res.status(400).json({error: 'INVALID_QUERY'}) : send(res, capabilities(), 65536));
   app.get('/api/cve/tree', async (req, res) => send(res, await browseTree(pool, req.query), 65536));
+  app.get('/api/cve/facets', async (req, res) => send(res, await browseFacets(pool, req.query)));
   app.get('/api/cve/sync-status', async (req, res) => Object.keys(req.query).length
     ? res.status(400).json({error: 'INVALID_QUERY'}) : send(res, await readSyncStatus(pool), 65536));
   app.get('/api/cve/search', async (req, res) => send(res, evidenceContext(await search(pool, req.query))));

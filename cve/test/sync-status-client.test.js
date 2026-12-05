@@ -59,7 +59,7 @@ test('sync status HTTP and MCP read unknown, pending and completed fixture state
           args: [path.join(__dirname, '..', '..', 'scripts', 'cve_mcp.js')],
           env: {...process.env, CVE_BASE_URL: base}, stderr: 'pipe'}));
         const tools = (await mcp.listTools()).tools;
-        assert.equal(tools.length, 5);
+        assert.equal(tools.length, 6);
         const statusTool = tools.find(tool => tool.name === 'cve_sync_status');
         assert.deepEqual(statusTool.inputSchema, {type: 'object', properties: {}, additionalProperties: false});
         assert.equal(statusTool.annotations.readOnlyHint, true);

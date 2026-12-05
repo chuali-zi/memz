@@ -35,7 +35,7 @@ test('all database routes share four slots while discovery and parameter validat
   const pending = Promise.all(Array.from({length: 4}, () => get('/health/ready')));
   try {
     await full.promise;
-    for (const path of ['/health/ready', '/api/cve/sync-status', '/api/cve/tree',
+    for (const path of ['/health/ready', '/api/cve/sync-status', '/api/cve/tree', '/api/cve/facets',
       '/api/cve/search?product=example', '/api/cve/context?product=example',
       '/api/cve/observations/1', '/api/cve/CVE-2025-1234']) {
       await assertOverloaded(await get(path));
