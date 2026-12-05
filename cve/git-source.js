@@ -121,6 +121,10 @@ function hashInventory(entries) {
 async function enumerateSource(repo, commit, {baseCommit} = {}) {
   if (!OID.test(commit) || (baseCommit && !OID.test(baseCommit))) throw new Error('INVALID_SOURCE_COMMIT');
   if (baseCommit) await runGit(repo, ['merge-base', '--is-ancestor', baseCommit, commit]);
+  const stamp = await runGit(repo, ['show', '-s', '--no-notes', '--no-show-signature', '--format=%cI', commit, '--']);
+  const commitTime = Date.parse(stamp.trim());
+  if (!Number.isFinite(commitTime)) throw new Error('INVALID_SOURCE_COMMIT_TIME');
+  const upstreamCommittedAt = new Date(commitTime).toISOString();
   const tree = await runGit(repo, ['ls-tree', '-r', '-z', '--full-tree', commit, '--', 'cves']);
   const entries = [], seen = new Set();
   for (const line of tree.split('\0')) {
@@ -136,7 +140,7 @@ async function enumerateSource(repo, commit, {baseCommit} = {}) {
   entries.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
   if (!entries.length) throw new Error('NO_SOURCE_FILES');
   const inventoryHash = hashInventory(entries);
-  if (!baseCommit) return {entries, inventoryHash, total: entries.length, deleted: []};
+  if (!baseCommit) return {entries, inventoryHash, upstreamCommittedAt, total: entries.length, deleted: []};
   const diff = (await runGit(repo, ['diff', '--no-renames', '--name-status', '-z', '--diff-filter=ACMTD', baseCommit, commit, '--', 'cves'])).split('\0');
   if (diff.at(-1) === '') diff.pop();
   const changed = new Set(), deleted = [];
@@ -147,7 +151,7 @@ async function enumerateSource(repo, commit, {baseCommit} = {}) {
     if (diff[i] === 'D') deleted.push(diff[i + 1]); else changed.add(diff[i + 1]);
   }
   deleted.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
-  return {entries: entries.filter(entry => changed.has(entry.path)), inventoryHash, total: entries.length, deleted};
+  return {entries: entries.filter(entry => changed.has(entry.path)), inventoryHash, upstreamCommittedAt, total: entries.length, deleted};
 }
 class PipeReader {
   constructor(stream) { this.iterator = stream[Symbol.asyncIterator](); this.buffer = Buffer.alloc(0); this.offset = 0; }

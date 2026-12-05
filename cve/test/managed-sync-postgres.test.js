@@ -38,6 +38,7 @@ function fakeSource(versions) {
       const paths = new Set(all.map(({entry}) => entry.path));
       return {entries:all.filter(({entry}) => !baseCommit || previous.get(entry.path)!==entry.oid).map(({entry}) => entry),
         inventoryHash:hashInventory(all.map(({entry}) => entry)),total:all.length,
+        upstreamCommittedAt:'2025-05-06T07:08:09.000Z',
         deleted:base.filter(({entry}) => !paths.has(entry.path)).map(({entry}) => entry.path)};
     },
     async *readSourceEntries(repo,entries) {
@@ -88,6 +89,8 @@ test('managed synchronization uses real isolated PostgreSQL batches, manifest ve
       const status=await readSyncStatus(pool);
       assert.equal(status.coverage,'verified_at_last_completed_sync');
       assert.equal(status.completed.commit,commit('b'));
+      assert.equal(status.completed.upstream_committed_at,'2025-05-06T07:08:09.000Z');
+      assert.ok(Date.parse(status.completed.upstream_checked_at) <= Date.parse(status.completed.completed_at));
       assert.equal(status.pending,null);
     });
   });
@@ -114,6 +117,7 @@ test('managed synchronization uses real isolated PostgreSQL batches, manifest ve
       await assert.rejects(()=>syncManaged(pool,options(sourceProvider,{mode:'full'})),/SOURCE_NETWORK_FAILED/);
       const pending=(await cursor(pool)).pending;
       assert.equal(pending.nextIndex,2);
+      assert.ok(Number.isFinite(Date.parse(pending.upstreamCheckedAt)));
       assert.equal(pending.targetCommit,commit('a'));
       const status=await readSyncStatus(pool);
       assert.equal(status.coverage,'partial_update');
@@ -135,6 +139,7 @@ test('managed synchronization uses real isolated PostgreSQL batches, manifest ve
       assert.deepEqual(state.reads.at(-1),['CVE-2099-90202','CVE-2099-90203','CVE-2099-90204']);
       await assertVerified(pool,initial);
       assert.equal((await cursor(pool)).completed.commit,commit('a'));
+      assert.equal((await cursor(pool)).completed.upstream_checked_at,pending.upstreamCheckedAt);
     });
   });
   await t.test('a silently truncated source stream retains the last complete batch and can resume', async () => {
@@ -150,9 +155,13 @@ test('managed synchronization uses real isolated PostgreSQL batches, manifest ve
       assert.equal((await cursor(pool)).pending.nextIndex,2);
       assert.equal(await rows(pool,'records'),2);
       assert.equal(await rows(pool,'source_files'),2);
+      // Older checkpoints predate freshness metadata. Offline resume may
+      // recover commit time locally, but cannot manufacture a fetch timestamp.
+      await pool.query("UPDATE cve.checkpoints SET cursor=cursor #- '{pending,upstreamCheckedAt}' WHERE name='managed:cvelist'");
       sourceProvider.readSourceEntries=read;
       await syncManaged(pool,options(sourceProvider));
       await assertVerified(pool,initial);
+      assert.equal((await cursor(pool)).completed.upstream_checked_at,null);
     });
   });
   await t.test('manifest failure rolls back the same batch observations, facets and checkpoint position', async () => {

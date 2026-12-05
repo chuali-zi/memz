@@ -39,6 +39,8 @@ test('pinned inventory and batch reader ignore dirty worktree, preserve large/Un
   const head = await commit(repo);
   await write(repo, p1, raw('CVE-2099-99999'));
   const all = await enumerateSource(repo, head);
+  const commitSeconds = Number(await git(repo, ['log', '-1', '--format=%ct', head]));
+  assert.equal(all.upstreamCommittedAt, new Date(commitSeconds * 1000).toISOString());
   assert.equal(all.total, 2); assert.deepEqual(all.entries.map(e => e.path), [p1, p2]);
   assert.equal(all.inventoryHash, hashInventory([...all.entries].reverse()));
   assert.equal(all.inventoryHash, hashInventory(all.entries.map(e => ({cveId: e.cveId, oid: e.oid, path: e.path, ignored: 1}))));

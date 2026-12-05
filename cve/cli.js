@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const {Pool} = require('pg');
+const {Client, Pool} = require('pg');
 const {SOURCES, CVE_ID} = require('./normalize');
 const {importDocument} = require('./store');
 const {syncNvd, syncGit, syncKev, importPath, createDownloader, withSyncLock} = require('./sync');
@@ -20,17 +20,26 @@ function options(args) {
 }
 async function main(args = process.argv.slice(2)) {
   const [command, ...rest] = args, opts = options(rest);
-  const allowed = {capabilities: [], tree: ['stack','service','product','limit','after'], migrate: [], import: ['source','path'], sync: ['source','repo','start','end','id'], full: ['cache'], 'sync-now': ['cache'], serve: ['port'], query: ['id','q','vendor','product','version','cwe','cpe','kev','include_rejected','limit','after','stack','service','mode'], status: []};
+  const allowed = {capabilities: [], tree: ['stack','service','product','limit','after'], migrate: [], import: ['source','path'], sync: ['source','repo','start','end','id'], full: ['cache'], 'sync-now': ['cache'], 'patch-review': ['file','advisories'], serve: ['port'], query: ['id','q','vendor','product','version','cwe','cpe','kev','include_rejected','limit','after','stack','service','mode'], status: []};
   if (!allowed[command] || Object.keys(opts).some(k => !allowed[command].includes(k) && !(k === 'local' && command !== 'capabilities'))) throw new Error('INVALID_ARGUMENTS');
   if (command === 'capabilities') {process.stdout.write(`${JSON.stringify(capabilities(), null, 2)}\n`); return;}
   if (opts.local !== undefined && opts.local !== 'true') throw new Error('INVALID_ARGUMENTS');
+  let inventory, advisories;
+  if (command === 'patch-review') {
+    if (!opts.file) throw new Error('INVENTORY_FILE_REQUIRED');
+    advisories = require('./patch-review').parseAdvisories(opts.advisories);
+    inventory = await require('./software-inventory').readSoftwareInventory(opts.file);
+  }
   let connectionString = process.env.CVE_DATABASE_URL;
-  if (opts.local === 'true' || (!connectionString && ['full', 'sync-now'].includes(command))) {
+  if (opts.local === 'true' || (!connectionString && ['full', 'sync-now','patch-review'].includes(command))) {
     const role = command === 'migrate' ? 'owner' : ['full','sync-now','import','sync'].includes(command) ? 'ingester' : 'reader';
     connectionString = (await require('../scripts/cve_local').loadLocalConfig({role})).databaseUrl;
   }
   delete opts.local;
   if (!connectionString) throw new Error('CVE_DATABASE_URL_REQUIRED');
+  if (inventory && !['127.0.0.1', '::1', 'localhost'].includes(new Client({connectionString}).connectionParameters.host)) {
+    throw new Error('INVENTORY_DATABASE_MUST_BE_LOCAL');
+  }
   const pool = new Pool({connectionString, max: 4, connectionTimeoutMillis: 5000, idleTimeoutMillis: 10000});
   pool.on('error', () => process.stderr.write('CVE_DATABASE_CONNECTION_LOST\n'));
   let keep = false;
@@ -48,6 +57,8 @@ async function main(args = process.argv.slice(2)) {
             process.stderr.write(`${JSON.stringify(value)}\n`); lastProgress = Date.now();
           }
         }});
+    } else if (command === 'patch-review') {
+      result = await require('./patch-review').reviewInventory(pool, inventory, advisories);
     } else if (command === 'import') {
       if (!SOURCES.includes(opts.source) || !opts.path) throw new Error('INVALID_ARGUMENTS');
       result = await importPath(pool, opts.source, opts.path);

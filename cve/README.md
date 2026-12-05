@@ -1,6 +1,6 @@
 # Memz CVE 知识库
 
-这是 Memz 的核心产品：为 AI 智能体提供漏洞知识与 CVE 详情的外部数据库。2026-11-09 起，旧项目记忆与审批原型仅作历史参考；当前需求见 [产品方向](../docs/cve-product-direction.md) 和 [检索树设计](../docs/cve-retrieval-tree.md)。CVE 数据使用独立 `cve` schema、连接变量和端口，保留旧数据。
+Memz 为智能体提供本地、可回查的公开漏洞资料。2026-12-05 起，首要产品用例是从不完整的软件清单描述（如 Nginx 加版本）找到与补丁核查相关的历史公告与适用条件。本文说明可运行的接口；自然语言输入和按版本依据排序尚待实现。数据保存在独立的 `cve` schema。[产品验收要求](../docs/cve-product-direction.md) · [现行检索树契约](../docs/cve-retrieval-tree.md)
 
 ## 从技术栈到可回查的漏洞知识
 
@@ -9,6 +9,27 @@ CVE-ID 是精确标识；CWE 是弱点分类，一个 CWE 可以对应许多 CVE
 第一版提供无参数能力发现、技术栈/服务家族 → 具体服务或组件 → CWE → CVE 的检索树，再返回命中依据、来源、信息缺口和下一步核查线索。完整调用示例见 [智能体接入指南](../docs/cve-agent-guide.md)。`sql` 是 SQL 数据库分支；SQL 注入是 `CWE-89`，可以跨技术栈检索。树节点只来自本地当前已导入资料，不能用预设产品名称生成虚构 CVE。
 
 本版实现 PostgreSQL 参数化结构过滤、`cve.facets` 导航投影、`simple` 全文索引和有来源的上下文摘要。英文关键词使用全部词项匹配，没有同义词扩展、中文分词、自然语言规划、语义排序或模型调用。`q=SQL injection` 是词项检索；`cwe=CWE-89` 是分类过滤。`product` 使用大小写不敏感的精确匹配；仅树接口的 stack 下产品筛选明确支持 `ngix → nginx` 别名，上下文/搜索接口不做此转换。`mode=natural_language` 明确返回501，尚未实现。
+
+## 自有软件清单的补丁核查
+
+`patch-review` 用于核对已有的维护工单或 SBOM 告警。一条清单记录可以只有软件名和版本，也可以注明厂商和包生态。以下内容可保存为 `software.json`：
+
+```json
+{"software":["nginx 1.24.0",{"name":"nginx","version":"1.24.0","vendor":"F5"}]}
+```
+
+```powershell
+$advisoryId = Read-Host '输入维护工单中的 CVE 编号，多个用英文逗号分隔'
+node scripts/cve_cli.js patch-review --file .\software.json --advisories $advisoryId --local true
+# 对于已经将漏洞关联到组件的 CycloneDX 1.5 / 1.6 JSON，直接读取对应的公告
+node scripts/cve_cli.js patch-review --file .\bom.json --local true
+```
+
+命令行给出的编号对本次清单的每个组件生效；SBOM 内的编号只用于 `vulnerabilities[].affects[].ref` 对应的组件。组件没有待核公告时得到 `advisory_ids_required`。补充本地 reader 配置前也可显式指定自管的 loopback CVE 测试库。清单处理和查询均在本机完成，不使用模型或向厂商发送资产信息。[CycloneDX 1.6 JSON 规范](https://cyclonedx.org/docs/1.6/json/)
+
+读取在同一个只读事务中进行。按来源与 CVE-ID 批量读取 CVE Program 的当前记录、固定 observation 和原始 CNA/ADP 声明。同一公告在一个报告中只需读一次。报告保持输入顺序，包含检查时的库水位。输入限 2 MiB、200 个组件和 16 层嵌套，一次最多核对 1,000 对组件和公告。来源缺失、撤回、身份或声明冲突分别说明。每个结论显示最多三条产品声明和三个带标签的补丁或厂商链接。链接属于公告所在的来源容器；完整产品声明可按 observation 和 JSON 指针复查。
+
+报告中的 `affected`、`unaffected` 和 `unknown` 描述**发布者对所列产品版本的声明**。精确版本及支持的三段数字区间可核对开闭边界。不同发布者冲突、版本变化清单、预发布版本的范围、发行版回移或未提供的配置会保留待核实。软件清单只有名称与版本时，可从 `statements[].version_relation` 看公告对版本的表述，产品身份的结论另见 `reason`。区间上界不能自动当作建议安装的修复版本。当前入口只复核点名公告，通用自然语言公告发现仍待实现。[CVE JSON 版本和产品声明](https://cveproject.github.io/cve-schema/schema/docs/)
 
 后续若有真实问题集证明关键词漏召回，可为**描述/受影响产品证据**增加 embedding：以 `(observation_id, chunk, model, dimension, content_hash)` 绑定索引，合并结构化与向量候选，再评估排序。撤回处理、版本判断、来源回查继续依靠结构化数据。本轮未安装向量扩展、下载模型或宣称完成 embedding/RAG 效果评测。
 
@@ -24,7 +45,7 @@ CVE-ID 是精确标识；CWE 是弱点分类，一个 CWE 可以对应许多 CVE
 
 官方 CVE 仓库包含 CNA/ADP 多个 container，导入器同时保留并合并引用的 tags。GHSA 原始数据使用 OSV，按上游 [CC-BY-4.0](https://github.com/github/advisory-database/blob/main/LICENSE.md) 保留署名链接。所有下载内容都应遵守相应来源条款；本仓库只提交原创合成 fixture，联网 smoke 不提交第三方原文。
 
-全量主路径是先运行本地持久环境的 `setup`，再执行 `full` 自动获取并导入 CVE Program 官方公共记录；以后用 `sync-now` 立即同步。这里的“全量”限定为所固定 CVE Program commit 中的公开 CVE JSON，包含 REJECTED，不包括未公开的 RESERVED 内容，也不等于 NVD、GHSA、KEV 等补充来源的全量覆盖。补充源仍使用独立入口与覆盖状态。每次 agent 查询读取本地库；查询不会联网搜索或自动触发同步。命令按次运行，没有内置定时器。
+全量主路径是先配置本地持久环境，再用 `full` 或 `sync-now` 获取官方记录。全量涵盖固定 CVE Program commit 中的公开 CVE JSON，包括 REJECTED。补充源各自统计覆盖。读取请求使用本地库；维护者可单次更新，也可启动独立的[持续更新进程](../docs/cve-persistent-runtime.md#持续更新与故障恢复)。
 
 ## 启动与权限
 
@@ -41,8 +62,10 @@ node scripts/cve_cli.js full --local true
 node scripts/cve_cli.js sync-now --local true
 # 只读查看来源、完成快照、待完成批次及最近运行
 node scripts/cve_cli.js status --local true
-# 在另一终端以reader启动，只监听loopback
+# 在独立终端以reader启动，只监听loopback
 node scripts/cve_cli.js serve --local true --port 3100
+# 再开一个终端，持续更新官方主源
+node scripts/cve_sync_watch.js
 ```
 
 `full` / `sync-now` 在未设置 `CVE_DATABASE_URL` 时默认加载本地 ingester 配置；显式 `--local true` 强制选择本地配置，即使终端残留其他 `CVE_DATABASE_URL`。其余数据库命令可用 `--local true`：`migrate` 用 owner，`import` / `sync` 用 ingester，`serve` / `status` / `query` / `tree` 用 reader。凭据不会进入命令参数或正常日志。数据与 WAL 绑定 `data/cve/postgres`，官方源缓存默认 `data/cve/sources`，在本仓库位置均落到 D 盘；停止、启动及权限细节见 [持久运行说明](../docs/cve-persistent-runtime.md)。
@@ -67,6 +90,8 @@ node scripts/cve_cli.js serve --port 3100
 ```
 
 服务不提供账号系统，仅用于本机公开漏洞资料的只读访问。Host 限制为 loopback，跨 Origin 请求被拒绝，所有数据查询使用只读事务；导入与迁移只提供 CLI。不要将这个本地服务直接公开部署。
+
+每个 HTTP 读取进程同时接收最多 4 个数据库操作，连接池更小时取池上限。容量满时返回 HTTP 503、`CVE_READ_CAPACITY_EXCEEDED` 和 `Retry-After: 1`。客户端可以稍后重试。静态 capabilities 独立于数据库容量；已开始的事务在释放连接后才腾出位置。
 
 管理员可将以下权限授予**已配置好的专用角色**，示例角色名须按本机情况调整。迁移不会创建用户、修改身份或密码，也不给 `PUBLIC`、`memz_app` 新权限：
 

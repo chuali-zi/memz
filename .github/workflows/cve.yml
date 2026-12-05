@@ -1,10 +1,28 @@
 name: CVE knowledge module
 on:
   push:
-    paths: ['cve/**', 'db/cve_*', 'scripts/cve_*', 'compose.cve.yml', '.github/workflows/cve.yml', 'package.json', 'package-lock.json']
+    paths: ['cve/**', 'db/cve_*', 'scripts/cve_*', 'scripts/register_cve_sync_watch.ps1', 'compose.cve.yml', '.github/workflows/cve.yml', 'package.json', 'package-lock.json']
   pull_request:
-    paths: ['cve/**', 'db/cve_*', 'scripts/cve_*', 'compose.cve.yml', '.github/workflows/cve.yml', 'package.json', 'package-lock.json']
+    paths: ['cve/**', 'db/cve_*', 'scripts/cve_*', 'scripts/register_cve_sync_watch.ps1', 'compose.cve.yml', '.github/workflows/cve.yml', 'package.json', 'package-lock.json']
 jobs:
+  windows-updater:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test cve/test/sync-watch.test.js
+      - name: Preview the login task without registering it
+        shell: powershell
+        run: |
+          [xml]$definition = (.\scripts\register_cve_sync_watch.ps1 -Register -WhatIf) -join [Environment]::NewLine
+          if ($definition.Task.Settings.ExecutionTimeLimit -ne 'PT0S' -or
+              $definition.Task.Settings.MultipleInstancesPolicy -ne 'IgnoreNew' -or
+              $definition.Task.Principals.Principal.LogonType -ne 'InteractiveToken') {
+            throw 'Unexpected updater task settings'
+          }
   cve:
     runs-on: ubuntu-latest
     timeout-minutes: 10

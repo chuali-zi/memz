@@ -7,7 +7,36 @@ const {transaction} = require('./store');
 const {capabilities} = require('./taxonomy');
 const {browseTree} = require('./tree');
 const {readSyncStatus} = require('./managed-sync');
-function createApp(pool) {
+const MAX_HTTP_DATABASE_READS = 4;
+const readsBusy = new Error('CVE_READ_CAPACITY_EXCEEDED');
+
+// All HTTP reads acquire and release a client through transaction(). Charge
+// the slot through COMMIT/ROLLBACK, even if the requesting socket goes away.
+function admittedReadPool(pool) {
+  const limit = Math.min(MAX_HTTP_DATABASE_READS, pool.options?.max ?? MAX_HTTP_DATABASE_READS);
+  let active = 0;
+  return {
+    async connect() {
+      if (active >= limit) throw readsBusy;
+      active++;
+      try {
+        const client = await pool.connect();
+        return {
+          query: client.query.bind(client),
+          release() {
+            try { client.release(); } finally { active--; }
+          }
+        };
+      } catch (error) {
+        active--;
+        throw error;
+      }
+    }
+  };
+}
+
+function createApp(databasePool) {
+  const pool = admittedReadPool(databasePool);
   const app = express(); app.disable('x-powered-by');
   app.use((req, res, next) => {
     res.set({'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'});
@@ -46,6 +75,7 @@ function createApp(pool) {
   app.use((req, res) => res.status(404).json({error: 'NOT_FOUND'}));
   app.use((error, req, res, next) => {
     if (res.headersSent) return next(error);
+    if (error === readsBusy) return res.status(503).set('Retry-After', '1').json({error: readsBusy.message});
     const status = error.status === 400 ? 400 : error.status === 501 ? 501 : 503;
     res.status(status).json({error: status === 400 ? 'INVALID_QUERY' : status === 501 ? 'RETRIEVAL_MODE_NOT_IMPLEMENTED' : 'CVE_DATABASE_UNAVAILABLE'});
   });

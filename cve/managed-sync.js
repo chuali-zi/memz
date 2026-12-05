@@ -44,6 +44,8 @@ async function syncManaged(pool, {mode = 'incremental', cacheRoot, sourceProvide
     resumed = Boolean(cursor.pending);
     const source = await sourceProvider.prepareSource(cacheRoot, {fetch: !resumed, progress});
     const pending = cursor.pending;
+    // Offline recovery provides no new evidence about the upstream head.
+    const upstreamCheckedAt = resumed ? pending.upstreamCheckedAt ?? null : new Date().toISOString();
     const targetCommit = pending?.targetCommit || source.commit;
     if (!COMMIT.test(targetCommit)) throw new Error('INVALID_SOURCE_COMMIT');
     actualMode = pending?.mode || (!cursor.completed ? 'full' : mode);
@@ -67,6 +69,7 @@ async function syncManaged(pool, {mode = 'incremental', cacheRoot, sourceProvide
     }
     if (!pending) {
       cursor = {...cursor, pending: {mode: actualMode, fromCommit: fromCommit || null, targetCommit,
+        upstreamCheckedAt, upstreamCommittedAt: inventory.upstreamCommittedAt,
         inventoryHash: inventory.inventoryHash, total: inventory.total, selected: inventory.entries.length,
         nextIndex: 0, counts: {}, startedAt: new Date().toISOString()}};
       await transaction(pool, client => checkpoint(client, CHECKPOINT, cursor));
@@ -119,6 +122,7 @@ async function syncManaged(pool, {mode = 'incremental', cacheRoot, sourceProvide
       await client.query("SET LOCAL statement_timeout = '120s'");
       const verified = await verifySnapshot(client, inventory);
       const complete = {...verified, commit: targetCommit, completed_at: new Date().toISOString(),
+        upstream_committed_at: inventory.upstreamCommittedAt, upstream_checked_at: upstreamCheckedAt,
         counts: cursor.pending.counts};
       await checkpoint(client, CHECKPOINT, {schema: 1, completed: complete, pending: null});
       return complete;

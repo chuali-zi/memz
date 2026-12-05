@@ -1,10 +1,14 @@
 # Memz · 面向 AI 智能体的漏洞知识库
 
-**产品方向（2026-11-09）：Memz 的核心且唯一的知识领域是漏洞知识与 CVE 详情。** Memz 是智能体的外部数据库：帮助智能体从已识别的技术栈或服务出发，找到相关漏洞、理解适用条件、获取可回查的依据，并形成下一步验证思路。成功标准是让智能体完成有效检索和判断；保存 CVE、接受正确参数并返回 JSON 只是基础能力。
+**产品方向（2026-12-05）**：智能体拿到一条不完整的软件清单线索，例如“nginx 1.24.0”，就应该能查到相关历史 CVE、公告的版本依据和仍需核对的补丁条件。Memz 的职责从接收线索开始，到返回本地可回查的证据结束。一次提问和上层应用交付的清单变更都属于这个产品需求。
 
 后续开发先读 [产品需求与验收](docs/cve-product-direction.md)、[检索树设计](docs/cve-retrieval-tree.md) 和 [CVE 接入说明](cve/README.md)。[AGENTS.md](AGENTS.md) 固定本方向，防止后续 agent 把旧项目记忆、候选审批、聊天历史或比赛演示继续当作产品主线。
 
-## 智能体如何使用 Memz
+## 现有接口能做什么
+
+产品和版本的自由文本输入是首要验收用例。现行自然语言模式返回 501；结构化查询能提供候选和来源，按 CVE 编号排序，目前尚无版本适用性排序。下面是今天可用的读取路径。
+
+已经有维护工单或 SBOM 告警时，可以直接[用软件清单核对补丁公告](cve/README.md#自有软件清单的补丁核查)。这一入口能解释受支持的公告版本区间，并区分厂商身份、发行版补丁和配置缺口。
 
 1. **发现能力**：服务说明告诉智能体什么时候用 Memz、有哪些检索入口、如何处理空结果与证据不足。
 2. **浏览检索树**：技术栈/服务家族 → 具体服务或组件 → 漏洞类型（CWE）→ CVE 候选。例如 Web 服务 → Nginx → 已导入资料中的弱点类别；SQL 数据库 → MySQL → 弱点类别。只有真实导入的证据才能产生 CVE 叶子。
@@ -19,6 +23,7 @@
 - 安装：Node.js 22+、PostgreSQL 16，仓库根目录运行 `npm ci`。
 - 本机持久库：`node scripts/cve_local.js setup`，独立 PostgreSQL 16、端口5433、数据持久保存在 `data/cve/postgres`；详见 [持久运行说明](docs/cve-persistent-runtime.md)。
 - 全量获取：`node scripts/cve_cli.js full`；立即同步：`node scripts/cve_cli.js sync-now`。从 CVE Program 官方仓库自动获取、按固定版本批量续传，并核对清单完整性。尚无基线时立即同步会先建立全量库。
+- 持续更新官方主源：`node scripts/cve_sync_watch.js`。失败会记录原因并退避重试；Windows 登录后的自动拉起方式见[运行说明](docs/cve-persistent-runtime.md#持续更新与故障恢复)。
 - 读取启动与覆盖状态：`node scripts/cve_cli.js serve --local true` / `node scripts/cve_cli.js status --local true`。读取服务默认监听 `127.0.0.1:3100`；自管数据库使用显式 `CVE_DATABASE_URL`，角色权限见 [CVE README](cve/README.md)。
 - 智能体入口：HTTP 与 `node scripts/cve_mcp.js`。能力发现、检索树、上下文与完整证据契约见 [检索树设计](docs/cve-retrieval-tree.md)。
 - 验证：`node --test cve/test/*.test.js`；真实数据库检查需显式测试连接，结果与限制记录在 [CVE 状态](cve/STATUS.md)。
