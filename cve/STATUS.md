@@ -66,6 +66,12 @@
 
 最后用正式 `prepareSource` 在独立受管缓存中联网抓取常规增量。首次准备的测试缓存缺少旧提交的 `deltaLog.json` 对象，抓取报 `SOURCE_GIT_FAILED`。从官方补齐原始对象并按 Git 哈希校验后重试成功。此次上游提交为 `29f65fd866618c96ba5b243f4718e4a877c01959`（2026-12-05 08:31:18 UTC），较上一快照多 6 次提交。联网拉取、重开缓存和读取 28 个变更公告约用 9.7 秒。随后在 WSL 中从该固定缓存运行增量导入，18 秒内完成新增 23 条和更新 5 条。独立只读事务复验后，总数为 **438,824**（PUBLISHED 419,358，REJECTED 19,466），历史观测为 **447,699**，清单 SHA-256 为 `f5126ec78f4b0e09486e97615c3fc9a03d332957b2103b28c873d733c4d64d6e`，`pending` 为空。这些时间分别对应固定测试环境中的一次抓取和一次导入。持久库未参与本轮测试。[官方固定提交](https://github.com/CVEProject/cvelistV5/commit/29f65fd866618c96ba5b243f4718e4a877c01959)
 
+### Git 自动维护与抓取退出
+
+一次 Linux CI 在清理中断恢复测试的 `cache.git/objects` 时收到 `ENOTEMPTY`。在 WSL ext4、Node 24.15.0 与 Git 2.53.0 中复跑原用例，默认配置下 100 次均通过，但 Git Trace2 记录到其中 23 次自动维护在父 `fetch` 退出后仍运行。降低测试仓库的 GC 阈值后，40 次中有 10 次失败，失败现场可见自动维护生成的 `info/refs`。这复现了后台维护与清理的竞争，原 CI 日志没有记录写入 `objects` 的进程。
+
+受管抓取现让 Git 在前台完成已触发的自动维护。相同环境中，修复后默认配置 100 次、低 GC 阈值 40 次全部通过。低阈值测试的 Trace2 记录中，200 个维护相关子进程均先于父 `fetch` 结束。测试用的独立仓库在准备合成提交时也关闭了这一步的后台维护。[Git 自动维护进程设置](https://git-scm.com/docs/git-maintenance)
+
 ## 2026-11-09～10 持久全量主库实现
 
 - 增加独立 `memz-cve` Compose 项目、PG16 `memz_cve` 库及 `127.0.0.1:5433` 入口。PGDATA 绑定 `D:\race\shujuku\data\cve\postgres`，来源缓存与私有随机凭据保存在被忽略的 `data/cve/`；不把数据、缓存或凭据纳入代码提交。reader / ingester / owner 分离，读取智能体使用 reader；reader 可读同步元数据，ingester 可追加 observations、维护 records/facets/source_files，但不能 UPDATE/DELETE 历史 observations。

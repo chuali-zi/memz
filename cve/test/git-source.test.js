@@ -14,7 +14,7 @@ const marker = JSON.stringify({tool: 'memz-cvelist-cache', version: 1, remote: o
 const p1 = 'cves/2099/10xxx/CVE-2099-10001.json';
 const p2 = 'cves/2099/20xxx/CVE-2099-20001.json';
 async function git(repo, args) {
-  return (await exec('git', ['-C', repo, ...(args[0] === 'init' ? [] : ['--git-dir', repo, '--work-tree', repo]), ...args], {windowsHide: true, env: {...process.env,
+  return (await exec('git', ['-c', 'maintenance.auto=false', '-C', repo, ...(args[0] === 'init' ? [] : ['--git-dir', repo, '--work-tree', repo]), ...args], {windowsHide: true, env: {...process.env,
     GIT_AUTHOR_NAME: 'Synthetic fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
     GIT_COMMITTER_NAME: 'Synthetic fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid'}})).stdout.trim();
 }

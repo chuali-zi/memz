@@ -19,6 +19,8 @@ function fetchFixture(program, options = {}) {
     launch(command, args, spawnOptions) {
       assert.equal(command, 'git');
       assert.ok(args.includes('fetch.unpackLimit=1'));
+      assert.ok(args.includes('maintenance.autoDetach=false'));
+      assert.ok(args.includes('gc.autoDetach=false'));
       assert.equal(spawnOptions.env.LC_ALL, 'C');
       return spawn(process.execPath, ['-e', program], spawnOptions);
     }
@@ -92,7 +94,7 @@ test('Git errors and partial or oversized stderr records expose only a stable co
 
 const firstFetch = ['fetch', '--progress', '--no-tags', '--depth=1', 'origin', '+refs/heads/main:refs/memz/candidate'];
 async function git(repo, args) {
-  return (await exec('git', ['-C', repo, ...args], {windowsHide: true})).stdout.trim();
+  return (await exec('git', ['-c', 'maintenance.auto=false', '-C', repo, ...args], {windowsHide: true})).stdout.trim();
 }
 async function nextCommit(upstream, text) {
   await fs.writeFile(path.join(upstream, 'public-fixture.txt'), text);

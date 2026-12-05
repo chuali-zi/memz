@@ -69,7 +69,10 @@ async function runGitTransfer(repo, args, {progress = () => {}, idleMs = 20 * 60
   // Even a few large blobs need a byte meter. The unpack-objects path for
   // small packs is otherwise silent across the entire network transfer.
   const config = configPath ? ['-c', 'include.path=' + configPath] : [];
-  const child = launch('git', ['--no-replace-objects', ...config, '-c', 'fetch.unpackLimit=1', '-C', repo, ...args], {
+  // Finish automatic object maintenance before releasing the managed fetch.
+  // Older Git versions use gc.autoDetach for the same foreground behaviour.
+  const child = launch('git', ['--no-replace-objects', ...config, '-c', 'fetch.unpackLimit=1',
+    '-c', 'maintenance.autoDetach=false', '-c', 'gc.autoDetach=false', '-C', repo, ...args], {
     stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, detached: !guarded && process.platform !== 'win32',
     env: {...process.env, LC_ALL: 'C', LANGUAGE: 'C', GIT_TERMINAL_PROMPT: '0', GIT_PROGRESS_DELAY: '0'}
   });
