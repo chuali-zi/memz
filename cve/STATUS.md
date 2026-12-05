@@ -26,6 +26,12 @@
 
 本次定稿在 WSL 原生文件系统、Node 24.15.0、PostgreSQL 18.4 运行 CVE 全套回归，**118/118 通过**。Windows 原生运行另有 **67 项通过、7 项因未配置测试数据库而跳过、0 项失败**。这些数字描述本次测试环境和数据，不代表生产负载或实际部署结果。
 
+### 慢速传输和首次浅抓取中断
+
+隔离环境中使用真实 Git 传输，把无进展预算缩短到 2.4 秒。持续约 7.96 秒的限速抓取记录 44 次进度并成功；传输途中停止发送数据，约 3.94 秒后返回 `SOURCE_FETCH_STALLED`，恢复上游后同一裸缓存约 8.00 秒完成重试。另一轮确认 Git 正持有 `shallow.lock` 且临时包已超过 512 KiB 时，对整个进程组发出 SIGKILL。重试在约 8.01 秒后取回与上游一致的提交。主缓存没有被遗留锁堵住；被强杀的一轮留下约 516 KiB 的专用下载目录，测试结束后清理。运行条件与文件系统限制见[持续更新与故障恢复](../docs/cve-persistent-runtime.md#持续更新与故障恢复)。
+
+受更新器监控的标准 `sync-now` CLI 在 6.8 秒无进展预算下，通过约 11.43 秒完成了一次限速抓取、入库和完整核验。此项使用本地 Git 上游及一条合成数据。加入慢传与浅抓取回归后，WSL、Node 24.15.0、PostgreSQL 18.4 的 CVE 全套为 **126/126 通过，0 跳过**；Windows 原生另有 **75 项通过、7 项因未配置测试数据库而跳过、0 项失败**。
+
 ## 2026-11-09～10 持久全量主库实现
 
 - 增加独立 `memz-cve` Compose 项目、PG16 `memz_cve` 库及 `127.0.0.1:5433` 入口。PGDATA 绑定 `D:\race\shujuku\data\cve\postgres`，来源缓存与私有随机凭据保存在被忽略的 `data/cve/`；不把数据、缓存或凭据纳入代码提交。reader / ingester / owner 分离，读取智能体使用 reader；reader 可读同步元数据，ingester 可追加 observations、维护 records/facets/source_files，但不能 UPDATE/DELETE 历史 observations。

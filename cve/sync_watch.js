@@ -11,7 +11,7 @@ const POLL_MS = 15 * 60_000;
 const MAX_RETRY_MS = 15 * 60_000;
 const FIRST_RETRY_MS = 30_000;
 // A first import can run for hours. Only time without a progress message counts.
-// The managed fetch itself has a 20-minute timeout.
+// The fetch worker reports changes measured by its local Git process.
 const IDLE_MS = 30 * 60_000;
 const progressPhases = new Set(['initializing_cache_legacy', 'fetching_source', 'source_ready', 'enumerating', 'importing', 'verifying', 'complete']);
 const errorCode = value => /^[A-Z][A-Z_0-9]{0,63}$/.test(value) ? value : 'CVE_SYNC_FAILED';
@@ -30,7 +30,9 @@ async function killTree(child) {
 async function runWorker(args, {signal, report, idleMs}) {
   signal.throwIfAborted();
   const child = spawn(process.execPath, args, {
-    stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true
+    stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true,
+    // The guardian owns this CLI process tree. Git must stay in the same group.
+    env: {...process.env, MEMZ_CVE_SYNC_GUARD_PID: String(process.pid)}
   });
   let output = '', outputBytes = 0, lastError = 'CVE_SYNC_FAILED';
   let idleTimer, killRetryTimer, killing, stopReason, closed = false;
@@ -71,7 +73,9 @@ async function runWorker(args, {signal, report, idleMs}) {
     if (!progressPhases.has(update?.phase)) return;
     resetIdleTimer();
     const progress = {event: 'sync_progress', phase: update.phase};
-    for (const key of ['processed', 'selected', 'total']) {
+    const fields = update.phase === 'fetching_source'
+      ? ['received_objects', 'received_bytes', 'resolved_deltas'] : ['processed', 'selected', 'total'];
+    for (const key of fields) {
       if (Number.isSafeInteger(update[key]) && update[key] >= 0) progress[key] = update[key];
     }
     report(progress);
@@ -180,5 +184,5 @@ async function watchSync({sync, signal, report, intervalMs = POLL_MS,
   report({event: 'watch_stopped'});
 }
 
-module.exports = {POLL_MS, watchSync, runSyncProcess};
+module.exports = {POLL_MS, watchSync, runSyncProcess, killTree};
 if (require.main === module && process.send) guardWorker().catch(() => { process.exitCode = 1; });

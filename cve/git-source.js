@@ -1,10 +1,13 @@
 'use strict';
 const fs = require('node:fs/promises');
+const {createReadStream} = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const {execFile, spawn} = require('node:child_process');
 const {promisify} = require('node:util');
 const {once} = require('node:events');
+const {pathToFileURL} = require('node:url');
+const {killTree} = require('./sync_watch');
 const execute = promisify(execFile);
 const OFFICIAL_URL = 'https://github.com/CVEProject/cvelistV5.git';
 const MARKER = '.memz-cve-source.json';
@@ -12,11 +15,231 @@ const markerContents = JSON.stringify({tool: 'memz-cvelist-cache', version: 1, r
 const CACHE_PREFIX = '.memz-cvelist-';
 const OID = /^[a-f0-9]{40}$/;
 const MAX_FILE = 64 * 1024 * 1024;
+const CANDIDATE = 'refs/memz/candidate';
+const BOOTSTRAP = 'refs/memz/bootstrap';
+const CANDIDATE_SPEC = '+refs/heads/main:' + CANDIDATE;
+const NO_HARD_LINKS = new Set(['ENOSYS', 'ENOTSUP', 'EOPNOTSUPP']);
 
-async function runGit(repo, args, {network = false} = {}) {
+// Git writes carriage-return progress to stderr. Bound each record even when a
+// remote sends a long or unterminated diagnostic; it never enters a report.
+async function* gitProgressLines(stream) {
+  let tail = '';
+  stream.setEncoding('utf8');
+  for await (const chunk of stream) {
+    const parts = chunk.split(/[\r\n]/);
+    for (let i = 0; i < parts.length; i++) {
+      if (tail !== null) tail = tail.length + parts[i].length <= 512 ? tail + parts[i] : null;
+      if (i < parts.length - 1) {
+        if (tail) yield tail;
+        tail = '';
+      }
+    }
+  }
+  if (tail) yield tail;
+}
+
+function updateFetchCounts(line, counts) {
+  // --progress and the C locale select Git's local index-pack counters. Ignore
+  // sideband ("remote: ..."), rates alone, diagnostic text and repeated maxima.
+  const match = /^(Receiving objects|Resolving deltas): +(\d{1,3})% \((\d{1,15})\/(\d{1,15})\)(.*)$/.exec(line.trimEnd());
+  if (!match || Number(match[2]) > 100 || Number(match[3]) > Number(match[4])) return false;
+  const receiving = match[1] === 'Receiving objects';
+  const metrics = {[receiving ? 'received_objects' : 'resolved_deltas']: Number(match[3])};
+  const tail = match[5];
+  const completion = tail === ', done.' || (!receiving && /^, completed with \d+ local objects?\.$/.test(tail));
+  if (tail && !completion) {
+    const size = /^, (\d+(?:\.\d+)?) (bytes|KiB|MiB|GiB|TiB)(?: \| \d+(?:\.\d+)? (?:bytes|KiB|MiB|GiB|TiB)\/s)?(?:, done\.)?$/.exec(tail);
+    if (!receiving || !size) return false;
+    const units = {bytes: 1, KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3, TiB: 1024 ** 4};
+    metrics.received_bytes = Math.round(Number(size[1]) * units[size[2]]);
+  }
+  let advanced = false;
+  for (const [key, value] of Object.entries(metrics)) {
+    if (Number.isSafeInteger(value) && value > (counts[key] || 0)) {
+      counts[key] = value;
+      advanced = true;
+    }
+  }
+  return advanced;
+}
+
+async function runGitTransfer(repo, args, {progress = () => {}, idleMs = 20 * 60_000,
+  reportIntervalMs = 5000, launch = spawn, configPath} = {}) {
+  const guarded = process.env.MEMZ_CVE_SYNC_GUARD_PID === String(process.ppid);
+  // Even a few large blobs need a byte meter. The unpack-objects path for
+  // small packs is otherwise silent across the entire network transfer.
+  const config = configPath ? ['-c', 'include.path=' + configPath] : [];
+  const child = launch('git', ['--no-replace-objects', ...config, '-c', 'fetch.unpackLimit=1', '-C', repo, ...args], {
+    stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, detached: !guarded && process.platform !== 'win32',
+    env: {...process.env, LC_ALL: 'C', LANGUAGE: 'C', GIT_TERMINAL_PROMPT: '0', GIT_PROGRESS_DELAY: '0'}
+  });
+  let idleTimer, retryTimer, killing, failure, closed = false;
+  child.on('error', () => { failure ||= 'SOURCE_GIT_FAILED'; });
+  const completion = new Promise(resolve => child.once('close', code => { closed = true; resolve(code); }));
+  async function terminate() {
+    try { await killTree(child); }
+    catch {
+      if (closed || child.exitCode !== null || child.signalCode !== null) return;
+      // Retain the source lock until the failed fetch actually exits.
+      retryTimer = setTimeout(() => { killing = terminate(); }, 30_000);
+      try { await progress({phase: 'fetch_cleanup_retry', retry_ms: 30_000}); } catch {}
+    }
+  }
+  function stop(code) {
+    failure ||= code;
+    if (!guarded && !closed && !killing) killing = terminate();
+  }
+  function resetIdle() {
+    if (guarded || failure) return;
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => stop('SOURCE_FETCH_STALLED'), idleMs);
+  }
+  const cancel = () => stop('SOURCE_FETCH_INTERRUPTED');
+  // Under the watcher, Git stays in the CLI's group. Its guardian observes
+  // progress and owns cancellation of the entire group on a stall or exit.
+  if (!guarded) {
+    process.on('SIGINT', cancel);
+    process.on('SIGTERM', cancel);
+    resetIdle();
+  }
+  let code;
+  try {
+    const counts = {};
+    let lastReported = -Infinity;
+    try {
+      for await (const line of gitProgressLines(child.stderr)) {
+        if (failure || !updateFetchCounts(line, counts)) continue;
+        resetIdle();
+        const now = performance.now();
+        if (now - lastReported >= reportIntervalMs) {
+          lastReported = now;
+          await progress({phase: 'fetching_source', ...counts});
+        }
+      }
+    } catch { stop('SOURCE_GIT_FAILED'); }
+    code = await completion;
+    if (killing) await killing;
+  } finally {
+    clearTimeout(idleTimer);
+    clearTimeout(retryTimer);
+    if (!guarded) { process.removeListener('SIGINT', cancel); process.removeListener('SIGTERM', cancel); }
+  }
+  if (failure || code !== 0) throw new Error(failure || 'SOURCE_GIT_FAILED');
+  return '';
+}
+
+async function shallowHead(repo) {
+  const file = path.join(repo, 'shallow');
+  let stat;
+  try { stat = await fs.lstat(file); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  if (!stat.isFile() || stat.size !== 41) throw new Error('SOURCE_BOOTSTRAP_REQUIRES_REVIEW');
+  const content = await fs.readFile(file, 'utf8');
+  if (!content.endsWith('\n') || !OID.test(content.slice(0, -1))) throw new Error('SOURCE_BOOTSTRAP_REQUIRES_REVIEW');
+  return content.slice(0, -1);
+}
+
+async function installPack(src, dst) {
+  try { await fs.link(src, dst); }
+  catch (error) {
+    if (NO_HARD_LINKS.has(error.code)) return false;
+    if (error.code !== 'EEXIST') throw error;
+    // A retry can find an immutable hash-named pack installed in a prior run.
+    const existing = await fs.lstat(dst, {bigint: true}), incoming = await fs.stat(src, {bigint: true});
+    if (!existing.isFile() || existing.size !== incoming.size) throw new Error('SOURCE_BOOTSTRAP_PACK_CONFLICT');
+    if (existing.dev !== incoming.dev || existing.ino !== incoming.ino) {
+      async function digest(file) {
+        const hash = crypto.createHash('sha256');
+        for await (const chunk of createReadStream(file)) hash.update(chunk);
+        return hash.digest('hex');
+      }
+      if (await digest(src) !== await digest(dst)) throw new Error('SOURCE_BOOTSTRAP_PACK_CONFLICT');
+    }
+  }
+  return true;
+}
+
+async function publishBootstrap(repo, stage, head, options) {
+  const shallow = await shallowHead(stage);
+  if (shallow && shallow !== head) throw new Error('SOURCE_BOOTSTRAP_REQUIRES_REVIEW');
+  const packDir = path.join(stage, 'objects', 'pack'), dest = path.join(repo, 'objects', 'pack');
+  const packs = (await fs.readdir(packDir)).filter(name => /^pack-[a-f0-9]{40}\.pack$/.test(name));
+  if (!packs.length) throw new Error('SOURCE_BOOTSTRAP_PACK_MISSING');
+  async function localFetch() {
+    // Filesystems without hard links delegate local publication to Git. Only
+    // this local copy can then hold the destination's native shallow.lock.
+    await runGitTransfer(repo, ['fetch', '--progress', '--no-tags', '--no-auto-maintenance', '--update-shallow',
+      pathToFileURL(stage).href, '+' + CANDIDATE + ':' + CANDIDATE], options);
+    await runGit(repo, ['update-ref', BOOTSTRAP, head]);
+  }
+  for (const pack of packs) {
+    // Install the index last so readers see only a complete pack.
+    for (const name of [pack, pack.slice(0, -5) + '.idx']) {
+      if (!await installPack(path.join(packDir, name), path.join(dest, name))) return localFetch();
+    }
+  }
+  await runGit(repo, ['cat-file', '-e', head + '^{commit}']);
+  await runGit(repo, ['update-ref', BOOTSTRAP, head]);
+  if (shallow) {
+    try { await fs.link(path.join(stage, 'shallow'), path.join(repo, 'shallow')); }
+    catch (error) {
+      if (NO_HARD_LINKS.has(error.code)) return localFetch();
+      if (error.code !== 'EEXIST' || await shallowHead(repo) !== shallow) throw new Error('SOURCE_BOOTSTRAP_REQUIRES_REVIEW');
+    }
+  }
+  await runGit(repo, ['update-ref', CANDIDATE, head]);
+}
+
+async function runGitFetch(repo, args, options = {}) {
+  if (!args.includes('--depth=1') || !args.includes(CANDIDATE_SPEC)) return runGitTransfer(repo, args, options);
+  // A killed depth fetch leaves shallow.lock in the working Git directory.
+  // Isolate that long operation. The canonical cache receives only completed
+  // objects and an atomic shallow boundary, without holding shallow.lock.
+  const existing = await shallowHead(repo);
+  if (existing) {
+    // Interrupted between local publication and the trusted upstream update.
+    // Prove the boundary belongs to the installed bootstrap, then fetch HEAD
+    // normally and verify ancestry; an old boundary is never overwritten.
+    let receipt, hasBootstrap;
+    try {
+      const listing = await runGit(repo, ['for-each-ref', '--format=%(refname) %(objectname)', BOOTSTRAP, CANDIDATE]);
+      const refs = new Map(listing.trim().split('\n').map(line => line.trim().split(' ')));
+      hasBootstrap = refs.has(BOOTSTRAP);
+      receipt = refs.get(BOOTSTRAP) ?? refs.get(CANDIDATE); // Pre-bootstrap layout had only candidate.
+      await runGit(repo, ['cat-file', '-e', existing + '^{commit}']);
+    }
+    catch { throw new Error('SOURCE_BOOTSTRAP_REQUIRES_REVIEW'); }
+    if (receipt !== existing) throw new Error('SOURCE_BOOTSTRAP_REQUIRES_REVIEW');
+    if (!hasBootstrap) await runGit(repo, ['update-ref', BOOTSTRAP, existing, '0'.repeat(40)]);
+    await runGitTransfer(repo, args.filter(arg => arg !== '--depth=1'), options);
+    await runGit(repo, ['merge-base', '--is-ancestor', existing, CANDIDATE]);
+    return '';
+  }
+  const stage = await fs.mkdtemp(path.join(path.resolve(repo), '.memz-fetch-'));
+  const original = await fs.lstat(stage, {bigint: true});
+  try {
+    await runGit(stage, ['init', '--bare', '--template=']);
+    // Use the already-checked origin (and its transfer configuration). Network
+    // writes, temporary packs and shallow.lock belong to this attempt alone.
+    await runGitTransfer(stage, ['fetch', '--no-auto-maintenance', ...args.slice(1)],
+      {...options, configPath: path.resolve(repo, 'config')});
+    const head = (await runGit(stage, ['rev-parse', '--verify', CANDIDATE + '^{commit}'])).trim();
+    if (!OID.test(head)) throw new Error('INVALID_SOURCE_COMMIT');
+    await publishBootstrap(repo, stage, head, options);
+    return '';
+  } finally {
+    const current = await fs.lstat(stage, {bigint: true});
+    if (!current.isDirectory() || current.ino !== original.ino || current.dev !== original.dev) {
+      throw new Error('SOURCE_BOOTSTRAP_DIR_CHANGED');
+    }
+    await fs.rm(stage, {recursive: true});
+  }
+}
+
+async function runGit(repo, args, {network = false, progress} = {}) {
+  if (network) return runGitFetch(repo, args, {progress});
   try {
     return (await execute('git', ['--no-replace-objects', '-C', repo, ...args], {
-      encoding: 'utf8', windowsHide: true, timeout: network ? 20 * 60000 : 120000,
+      encoding: 'utf8', windowsHide: true, timeout: 120000,
       maxBuffer: 256 * 1024 * 1024,
       env: {...process.env, GIT_TERMINAL_PROMPT: '0'}
     })).stdout;
@@ -96,7 +319,7 @@ async function publishCacheEntry(entry, progress) {
     catch (error) {
       const winner = await resolveCacheEntry(entry);
       if (winner) return winner;
-      if (['ENOSYS', 'ENOTSUP', 'EOPNOTSUPP'].includes(error.code)) {
+      if (NO_HARD_LINKS.has(error.code)) {
         return await createLegacyCache(entry, progress);
       }
       throw new Error('SOURCE_CACHE_ATOMIC_PUBLISH_FAILED');
@@ -156,8 +379,8 @@ async function prepareSourceInner(cacheRoot, {progress = () => {}, gitRunner = r
   await progress({phase: 'fetching_source'});
   // Only this disposable candidate ref may be replaced. The trusted upstream
   // remains unchanged until ancestry succeeds and update-ref atomically publishes it.
-  await gitRunner(repo, ['fetch', '--no-tags', ...(previous ? [] : ['--depth=1']), 'origin',
-    '+refs/heads/main:refs/memz/candidate'], {network: true});
+  await gitRunner(repo, ['fetch', '--progress', '--no-tags', ...(previous ? [] : ['--depth=1']), 'origin',
+    '+refs/heads/main:refs/memz/candidate'], {network: true, progress});
   const commit = (await gitRunner(repo, ['rev-parse', '--verify', 'refs/memz/candidate^{commit}'])).trim();
   if (!OID.test(commit)) throw new Error('INVALID_SOURCE_COMMIT');
   // Fetching into a non-head ref is not itself proof against an upstream rewrite.
@@ -291,4 +514,4 @@ async function* readSourceEntries(repo, entries) {
     await completion;
   }
 }
-module.exports = {prepareSource, enumerateSource, readSourceEntries, hashInventory};
+module.exports = {prepareSource, enumerateSource, readSourceEntries, hashInventory, runGitFetch};
