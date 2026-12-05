@@ -32,6 +32,12 @@
 
 受更新器监控的标准 `sync-now` CLI 在 6.8 秒无进展预算下，通过约 11.43 秒完成了一次限速抓取、入库和完整核验。此项使用本地 Git 上游及一条合成数据。加入慢传与浅抓取回归后，WSL、Node 24.15.0、PostgreSQL 18.4 的 CVE 全套为 **126/126 通过，0 跳过**；Windows 原生另有 **75 项通过、7 项因未配置测试数据库而跳过、0 项失败**。
 
+### 官方公共源复验（仅临时 Git 缓存）
+
+从 11 月 10 日已核验基线 `1a94c9aa` 单独抓取它在官方历史中的直接子提交，耗时 2.88 秒。核对父提交、整树清单和变更文件的 Git blob 后，两个提交的 CVE 文件总数均为 **421,868**，其中 **1 条修改、0 条删除**。子提交的清单 SHA-256 为 `e9c39aa608870736f17906d9f87d4c4ffb92b74bf6a18a9f51dcd2063ddad9cd`。固定文件的内部 CVE 编号及 blob SHA 均与官方记录一致。本次只验证来源读取和增量识别，未写入 PostgreSQL。[官方固定提交](https://github.com/CVEProject/cvelistV5/commit/14b74f9eb2db677ceb2f38638de1cdbc4c683548)
+
+另从同一历史基线试拉 12 月 5 日的官方 `main`。第一轮约 12 分钟后报 `SOURCE_GIT_FAILED`。新版在持续接收数据时越过 20 分钟。约 21 分钟后按测试范围主动取消，已接收约 3.81 MB。随后离线重算旧基线全部 421,868 条，清单 SHA-256 仍为 `48daa9e3932885c548e6d5ce4534476ca39b261a25895f08c656af56a7792d28`。两份临时测试缓存均已清理。本机持久库的最后一次核验仍是 11 月 10 日。12 月 5 日的最新快照尚未完成全量核验。
+
 ## 2026-11-09～10 持久全量主库实现
 
 - 增加独立 `memz-cve` Compose 项目、PG16 `memz_cve` 库及 `127.0.0.1:5433` 入口。PGDATA 绑定 `D:\race\shujuku\data\cve\postgres`，来源缓存与私有随机凭据保存在被忽略的 `data/cve/`；不把数据、缓存或凭据纳入代码提交。reader / ingester / owner 分离，读取智能体使用 reader；reader 可读同步元数据，ingester 可追加 observations、维护 records/facets/source_files，但不能 UPDATE/DELETE 历史 observations。
