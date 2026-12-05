@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
+const {createHash} = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const {execFile} = require('node:child_process');
@@ -95,5 +96,52 @@ test('inventory CLI checks every named bulletin in order across database batches
       assert.deepEqual(linked[0].advisories.map(a => a.cve_id), ['CVE-2099-50010']);
       assert.equal(linked[1].review_status, 'advisory_ids_required');
       assert.deepEqual(linked[1].advisories, []);
+    });
+  });
+
+test('CLI traces duplicate SBOM installations and their repair links to the correct input and observation',
+  {skip: !process.env.CVE_TEST_DATABASE_URL, timeout: 90000}, async t => {
+    await temporaryDatabase(process.env.CVE_TEST_DATABASE_URL, async pool => {
+      const raw = structuredClone(fixture);
+      const cna = raw.containers.cna;
+      const product = structuredClone(cna.affected[0]);
+      cna.affected[0].vendor = 'Other Vendor';
+      cna.references = ['a','b','c'].map(id => ({url: 'https://example.invalid/other/' + id, tags: ['patch']}));
+      raw.containers.adp = [
+        {providerMetadata: {shortName: 'component-supplier'}, affected: [product],
+          references: [{url: 'https://example.invalid/notes'}, {url: 'https://example.invalid/component-fix', tags: ['patch']}]},
+        {providerMetadata: {shortName: 'bulletin-publisher'},
+          references: [{url: 'https://example.invalid/bulletin', tags: ['vendor-advisory']}]}
+      ];
+      await importDocument(pool, 'cvelist', raw);
+      const id = raw.cveMetadata.cveId;
+      const parts = ['package-a','package-b'].map(ref => ({type: 'library', 'bom-ref': ref,
+        name: product.product, version: '1.1.0', manufacturer: {name: product.vendor}}));
+      const document = {bomFormat: 'CycloneDX', specVersion: '1.6', version: 1,
+        metadata: {component: {type: 'application', name: 'Suite', components: parts}},
+        vulnerabilities: [{id, affects: parts.map(part => ({ref: part['bom-ref']}))}]};
+      const file = await inventoryFile(t, document);
+      const {stdout} = await exec(process.execPath, [cli, 'patch-review', '--file', file],
+        {env: {...process.env, CVE_DATABASE_URL: pool.options.connectionString}, windowsHide: true});
+      const report = JSON.parse(stdout);
+      assert.equal(report.input_sha256, createHash('sha256').update(await fs.readFile(file)).digest('hex'));
+      assert.deepEqual(report.reviews[0].advisories, []);
+      const installations = report.reviews.slice(1);
+      assert.deepEqual(installations.map(review => review.component.bom_ref), ['package-a','package-b']);
+      function resolvePointer(root, pointer) {
+        assert.ok(pointer.startsWith('/'));
+        return pointer.slice(1).split('/').reduce((node, key) => node[key], root);
+      }
+      for (const {component, advisories} of installations) {
+        assert.equal(resolvePointer(document, component.input_pointer)['bom-ref'], component.bom_ref);
+        assert.deepEqual(advisories.map(advisory => advisory.cve_id), [id]);
+        const advisory = advisories[0];
+        assert.equal(advisory.reference_count, 2);
+        assert.deepEqual(advisory.references.map(ref => ref.scope), ['matched_container', 'record_wide']);
+        const {rows: [observation]} = await pool.query('SELECT raw,sha256 FROM cve.observations WHERE id=$1', [advisory.observation_id]);
+        assert.equal(observation.sha256, advisory.sha256);
+        assert.deepEqual(advisory.references.map(ref => ref.url), ['https://example.invalid/component-fix','https://example.invalid/bulletin']);
+        for (const ref of advisory.references) assert.equal(resolvePointer(observation.raw, ref.pointer).url, ref.url);
+      }
     });
   });

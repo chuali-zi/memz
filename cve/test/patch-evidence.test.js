@@ -67,6 +67,79 @@ test('a supplied vendor rules out other named vendors while unnamed claims remai
   assert.equal(assess(add('n/a')).status, 'unknown');
 });
 
+test('publisher vendor identity and ambiguity use full values even when the displayed prefixes coincide', () => {
+  const prefix = 'a'.repeat(300);
+  const change = (item, raw) => {
+    item.vendor = prefix + '-other';
+    raw.containers.adp[0].affected = [{...item, vendor:prefix + '-second'}];
+  };
+  const mismatch = assess(change, {...inventory, vendor:prefix});
+  assert.equal(mismatch.reason, 'vendor_mismatch');
+  assert.deepEqual(mismatch.references, []);
+  assert.deepEqual(mismatch.evidence.map(statement=>statement.vendor), [prefix,prefix]);
+  const ambiguous = assess(change, {...inventory, vendor:null});
+  assert.equal(ambiguous.reason, 'ambiguous_vendor');
+  const match = assess(change, {...inventory, vendor:prefix + '-second'});
+  assert.equal(match.status, 'affected');
+  assert.deepEqual(match.evidence.map(statement=>statement.container), ['/containers/adp/0']);
+});
+
+test('distribution vendor labels on either side require package evidence without changing vendor identity', () => {
+  const component = {...inventory, version:'2.0.0'}; // Outside the source range; defaultStatus is unaffected.
+  const byVendor = vendor => item => { item.vendor = vendor; };
+  for (const vendor of ['Red Hat','Red Hat, Inc','Red Hat, Inc.','Red Hat Inc.','Red Hat Inc','Fedora Project','Fedora']) {
+    const finding = assess(byVendor(vendor), {...component, vendor});
+    assert.equal(finding.status, 'unknown');
+    assert.equal(finding.reason, 'distribution_review_required');
+    assert.equal(finding.evidence[0].version_relation, 'unaffected');
+  }
+  assert.equal(assess(byVendor('n/a'), {...component,vendor:'Red Hat, Inc'}).reason, 'distribution_review_required');
+  assert.equal(assess(byVendor('Fedora Project'), {...component,vendor:null}).reason, 'distribution_review_required');
+  assert.equal(assess(byVendor('Fedora Project'), {...component,vendor:'Fedora'}).reason, 'vendor_mismatch');
+  assert.equal(assess(byVendor('Different vendor'), {...component,vendor:'Red Hat'}).reason, 'vendor_mismatch');
+  assert.equal(assess(byVendor('Fedora Project Tools'), {...component,vendor:'Fedora Project Tools'}).status, 'unaffected');
+});
+
+test('repair links follow the retained source containers and keep their original reference pointers', () => {
+  const raw = structuredClone(fixture);
+  const product = raw.containers.cna.affected[0];
+  const otherProduct = {...product, product:'Other package'};
+  const patch = label => ({url:'https://example.invalid/' + label, tags:['patch']});
+  raw.containers.cna = {affected:[{...product, vendor:'Other vendor'}], references:[patch('a'),patch('b'),patch('c')]};
+  raw.containers.adp = [
+    {affected:[otherProduct], references:[patch('different-product')]},
+    {affected:[otherProduct,product], references:[{url:'invalid',tags:['patch']},patch('matched')]},
+    {references:[patch('general')]},
+    {affected:{product:'malformed'}, references:[patch('malformed-scope')]},
+    {affected:[], references:[patch('general-empty')]}
+  ];
+  const result = assessPatchEvidence(inventory, raw);
+  assert.equal(result.status, 'affected');
+  assert.deepEqual(result.evidence.map(s=>s.pointer), ['/containers/adp/1/affected/1']);
+  assert.deepEqual(result.references.map(r=>[r.url, r.scope, r.container, r.pointer]), [
+    [patch('matched').url,'matched_container','/containers/adp/1','/containers/adp/1/references/1'],
+    [patch('general').url,'record_wide','/containers/adp/2','/containers/adp/2/references/0'],
+    [patch('general-empty').url,'record_wide','/containers/adp/4','/containers/adp/4/references/0']
+  ]);
+  const mismatch = assessPatchEvidence({...inventory, vendor:'Third vendor'}, raw);
+  assert.equal(mismatch.reason, 'vendor_mismatch');
+  assert.deepEqual(mismatch.references, []);
+  assert.deepEqual(assessPatchEvidence({...inventory, name:'Missing package'}, raw).references, []);
+});
+
+test('record-wide CNA links cannot displace a matching ADP from the bounded report preview', () => {
+  const result = assess((item, raw) => {
+    raw.containers.adp[0].affected = [item];
+    delete raw.containers.cna.affected;
+    raw.containers.cna.references = Array.from({length:4}, (_, i)=>({
+      url:'https://example.invalid/general/' + i, tags:['vendor-advisory']
+    }));
+  });
+  assert.equal(result.references.length, 5);
+  assert.deepEqual(result.references.slice(0,3).map(r=>r.scope), ['matched_container','record_wide','record_wide']);
+  assert.equal(result.references[0].container, '/containers/adp/0');
+});
+
 test('unknown version semantics cannot fall through to an unaffected default', () => {
   for (const overrides of [{versionType: 'custom'}, {versionType: 'git'}, {version: 'one'},
     {lessThan: '1.x'}, {lessThan: '1.2'}, {lessThan: '*'}, {lessThan: '0.1.0'},

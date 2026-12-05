@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const {createHash} = require('node:crypto');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
@@ -11,7 +12,10 @@ test('owned software lines preserve order, compound names and unknown identity',
     'Visual Studio 2022', {name:'Example', version:'17', vendor:'Vendor', ecosystem:'Maven'},
     {banner:'Server: nginx'}, 'HTTP/1.1 200 OK', 'nginx/1.24.0', 'https://example.invalid']});
   assert.equal(result.format, 'software');
+  assert.equal(Object.hasOwn(result, 'input_sha256'), false);
   const items = result.components;
+  assert.deepEqual(items.map(c => c.input_pointer), items.map((_, i) => '/software/' + i));
+  assert.ok(items.every(c => !Object.hasOwn(c, 'bom_ref')));
   assert.deepEqual(items.slice(0,4).map(c=>[c.name,c.version]), [
     ['nginx','1.24.0'], ['Apache HTTP Server','2.4.61'], ['Visual Studio 2022',null], ['Example','17']
   ]);
@@ -83,6 +87,31 @@ test('only explicitly named CVEs with matching component references reach each i
   assert.deepEqual(parseSoftwareInventory({software:['alpha']}).components[0].advisory_ids,[]);
 });
 
+test('identical components retain distinct source locations and original bom-ref strings', () => {
+  const library = {type:'library', name:'shared', version:'1.0.0'};
+  const first = ' branch/~A ', second = '第二份';
+  const document = {bomFormat:'CycloneDX', specVersion:'1.6',
+    metadata:{component:{type:'application', name:'App', components:[{...library, 'bom-ref':first}]}},
+    components:[{type:'device'}, {type:'device', components:[{type:'device', components:[{...library, 'bom-ref':second}]}]}, library],
+    vulnerabilities:[
+      {id:'CVE-2099-12345', affects:[{ref:first}, {ref:second}]},
+      {id:'CVE-2099-12346', affects:[{ref:second}]}
+    ]};
+  const inventory = parseSoftwareInventory(document);
+  assert.equal(Object.hasOwn(inventory, 'input_sha256'), false);
+  const paths = ['/metadata/component', '/metadata/component/components/0',
+    '/components/1/components/0/components/0', '/components/2'];
+  assert.deepEqual(inventory.components.map(c => c.input_pointer), paths);
+  for (const item of inventory.components) {
+    const source = item.input_pointer.slice(1).split('/').reduce((node, key) => node[key], document);
+    assert.equal(item.name, source.name);
+    assert.equal(Object.hasOwn(item, 'bom_ref'), Object.hasOwn(source, 'bom-ref'));
+    assert.equal(item.bom_ref, source['bom-ref']);
+  }
+  assert.deepEqual(inventory.components.map(c => c.advisory_ids),
+    [[], ['CVE-2099-12345'], ['CVE-2099-12345', 'CVE-2099-12346'], []]);
+});
+
 test('bounded parser rejects unknown formats, excessive nesting, oversized lists and declared discovery inputs', () => {
   assert.throws(()=>parseSoftwareInventory({session:['a']}),/INVALID_INVENTORY/);
   assert.throws(()=>parseSoftwareInventory({software:[],host:'example.invalid'}),/INVALID_INVENTORY/);
@@ -105,8 +134,17 @@ test('local UTF-8 JSON reader supports a BOM and rejects URLs, UNC paths, invali
   const dir = await fs.mkdtemp(path.join(os.tmpdir(),'memz-inventory-'));
   t.after(()=>fs.rm(dir,{recursive:true,force:true}));
   const file = path.join(dir,'inventory.json');
-  await fs.writeFile(file,'\uFEFF{"software":["lib 2.0"]}');
-  assert.equal((await readSoftwareInventory(file)).components[0].name,'lib');
+  const plain = Buffer.from('{"software":["lib 2.0"]}\n', 'utf8');
+  const withBom = Buffer.concat([Buffer.from([0xef,0xbb,0xbf]), plain]);
+  await fs.writeFile(file, withBom);
+  const first = await readSoftwareInventory(file);
+  assert.equal(first.components[0].name, 'lib');
+  assert.equal(first.input_sha256, createHash('sha256').update(withBom).digest('hex'));
+  await fs.writeFile(file, plain);
+  const second = await readSoftwareInventory(file);
+  assert.equal(second.input_sha256, createHash('sha256').update(plain).digest('hex'));
+  assert.notEqual(first.input_sha256, second.input_sha256);
+  assert.deepEqual(first.components, second.components);
   await fs.writeFile(file, Buffer.from([0xc3,0x28]));
   await assert.rejects(readSoftwareInventory(file), /INVALID_INVENTORY_JSON/);
   await assert.rejects(readSoftwareInventory(dir), /LOCAL_INVENTORY_FILE_REQUIRED|EISDIR/);

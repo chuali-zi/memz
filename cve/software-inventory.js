@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('node:fs/promises');
 const {constants} = require('node:fs');
+const {createHash} = require('node:crypto');
 const {CVE_ID} = require('./normalize');
 
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -85,7 +86,10 @@ function parseSoftwareInventory(document) {
   if (!object(document)) fail('INVALID_INVENTORY');
   if (Array.isArray(document.software) && Object.keys(document).length === 1) {
     if (document.software.length > MAX_COMPONENTS) fail('INVENTORY_COMPONENT_LIMIT');
-    return {format:'software', spec_version:null, components:document.software.map(listedSoftware)};
+    const components = document.software.map((entry, index) => ({
+      ...listedSoftware(entry), input_pointer:'/software/' + index
+    }));
+    return {format:'software', spec_version:null, components};
   }
   if (document.bomFormat !== 'CycloneDX') fail('INVALID_INVENTORY');
   if (!['1.5','1.6'].includes(document.specVersion)) fail('UNSUPPORTED_INVENTORY_VERSION');
@@ -94,25 +98,30 @@ function parseSoftwareInventory(document) {
   const components = [];
   const references = new Map();
   let visited = 0;
-  function visit(entries, depth) {
+  function visitList(entries, pointer, depth) {
     if (!Array.isArray(entries)) fail('INVALID_INVENTORY');
-    if (entries.length && depth > MAX_DEPTH) fail('INVENTORY_DEPTH_LIMIT');
-    for (const entry of entries) {
-      if (++visited > MAX_COMPONENTS) fail('INVENTORY_COMPONENT_LIMIT');
-      if (!object(entry)) fail('INVALID_INVENTORY');
-      const software = softwareTypes.has(entry.type) ? cycloneComponent(entry) : null;
-      if (software) components.push(software);
-      const ref = entry['bom-ref'];
-      if (ref !== undefined) {
-        if (typeof ref !== 'string' || !ref.length) fail('INVALID_INVENTORY');
-        if (references.has(ref)) fail('DUPLICATE_INVENTORY_REFERENCE');
-        references.set(ref, software);
-      }
-      if (entry.components !== undefined) visit(entry.components, depth + 1);
-    }
+    for (const [index, entry] of entries.entries()) visit(entry, pointer + '/' + index, depth);
   }
-  if (document.metadata?.component !== undefined) visit([document.metadata.component], 1);
-  visit(document.components ?? [], 1);
+  function visit(entry, pointer, depth) {
+    if (depth > MAX_DEPTH) fail('INVENTORY_DEPTH_LIMIT');
+    if (++visited > MAX_COMPONENTS) fail('INVENTORY_COMPONENT_LIMIT');
+    if (!object(entry)) fail('INVALID_INVENTORY');
+    const software = softwareTypes.has(entry.type) ? cycloneComponent(entry) : null;
+    if (software) {
+      software.input_pointer = pointer;
+      components.push(software);
+    }
+    const ref = entry['bom-ref'];
+    if (ref !== undefined) {
+      if (typeof ref !== 'string' || !ref.length) fail('INVALID_INVENTORY');
+      if (references.has(ref)) fail('DUPLICATE_INVENTORY_REFERENCE');
+      references.set(ref, software);
+      if (software) software.bom_ref = ref;
+    }
+    if (entry.components !== undefined) visitList(entry.components, pointer + '/components', depth + 1);
+  }
+  if (document.metadata?.component !== undefined) visit(document.metadata.component, '/metadata/component', 1);
+  visitList(document.components ?? [], '/components', 1);
   if (document.vulnerabilities !== undefined) {
     if (!Array.isArray(document.vulnerabilities)) fail('INVALID_INVENTORY');
     const advisorySets = new Map();
@@ -148,10 +157,11 @@ async function readSoftwareInventory(filePath) {
       used += bytesRead;
     }
     if (used > MAX_BYTES) fail('INVENTORY_FILE_TOO_LARGE');
+    const payload = bytes.subarray(0, used);
     let document;
-    try { document = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(bytes.subarray(0,used))); }
+    try { document = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(payload)); }
     catch { fail('INVALID_INVENTORY_JSON'); }
-    return parseSoftwareInventory(document);
+    return {...parseSoftwareInventory(document), input_sha256:createHash('sha256').update(payload).digest('hex')};
   } finally { await handle.close(); }
 }
 

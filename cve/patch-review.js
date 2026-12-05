@@ -63,6 +63,7 @@ async function reviewInventory(pool, inventory, advisories = []) {
       }
     }
     return {schema: 'memz.cve.patch-review.v1', input_format: inventory.format, spec_version: inventory.spec_version,
+      input_sha256: inventory.input_sha256 ?? null,
       scope: 'Local CVE5 publisher statements for specified software inventory and advisories. Status describes the bulletin. Deployment and distribution patches require independent evidence.',
       coverage: cursor?.pending ? 'partial_update' : cursor?.completed?.verified ? 'verified_at_last_completed_sync' : 'not_verified',
       last_verified_commit: cursor?.completed?.commit ?? null, last_verified_at: cursor?.completed?.completed_at ?? null, reviews};

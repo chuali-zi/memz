@@ -27,7 +27,11 @@ node scripts/cve_cli.js patch-review --file .\bom.json --local true
 
 命令行给出的编号对本次清单的每个组件生效；SBOM 内的编号只用于 `vulnerabilities[].affects[].ref` 对应的组件。组件没有待核公告时得到 `advisory_ids_required`。补充本地 reader 配置前也可显式指定自管的 loopback CVE 测试库。清单处理和查询均在本机完成，不使用模型或向厂商发送资产信息。[CycloneDX 1.6 JSON 规范](https://cyclonedx.org/docs/1.6/json/)
 
-读取在同一个只读事务中进行。按来源与 CVE-ID 批量读取 CVE Program 的当前记录、固定 observation 和原始 CNA/ADP 声明。同一公告在一个报告中只需读一次。报告保持输入顺序，包含检查时的库水位。输入限 2 MiB、200 个组件和 16 层嵌套，一次最多核对 1,000 对组件和公告。来源缺失、撤回、身份或声明冲突分别说明。每个结论显示最多三条产品声明和三个带标签的补丁或厂商链接。链接属于公告所在的来源容器；完整产品声明可按 observation 和 JSON 指针复查。
+读取在同一个只读事务中进行。按来源与 CVE-ID 批量读取 CVE Program 的当前记录、固定 observation 和原始 CNA/ADP 声明。同一公告在一个报告中只需读一次。报告保持输入顺序，包含检查时的库水位。输入限 2 MiB、200 个组件和 16 层嵌套，一次最多核对 1,000 对组件和公告。来源缺失、撤回、身份或声明冲突分别说明。
+
+维护者可以从工单复原两端的证据。`input_sha256` 是输入文件原始字节的 SHA-256。`reviews[].component.input_pointer` 定位该文件里的组件，例如 `/metadata/component/components/0`。CycloneDX 条目有 `bom-ref` 时，`component.bom_ref` 保留其原值。因此两个同名、同版本的组件也能分开核对。
+
+每份公告最多预览三条产品声明和三个带标签的补丁或厂商链接。`references[].pointer` 指向 `observation_id` 对应原文中的具体引用。`scope=matched_container` 表示发布这条引用的 CNA 或 ADP 也提供了本次保留的产品声明。一个容器可能提到多个产品，修复前仍需核对链接覆盖的产品和构建。`scope=record_wide` 表示该容器未列产品，作为整条公告的补充引用排在后面。`reference_count` 统计符合上述归属的引用条数。只有其他厂商的声明时，组件返回 `vendor_mismatch`，修复链接为空。
 
 报告中的 `affected`、`unaffected` 和 `unknown` 描述**发布者对所列产品版本的声明**。精确版本及支持的三段数字区间可核对开闭边界。不同发布者冲突、版本变化清单、预发布版本的范围、发行版回移或未提供的配置会保留待核实。软件清单只有名称与版本时，可从 `statements[].version_relation` 看公告对版本的表述，产品身份的结论另见 `reason`。区间上界不能自动当作建议安装的修复版本。当前入口只复核点名公告，通用自然语言公告发现仍待实现。[CVE JSON 版本和产品声明](https://cveproject.github.io/cve-schema/schema/docs/)
 

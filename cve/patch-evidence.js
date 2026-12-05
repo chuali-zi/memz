@@ -10,7 +10,10 @@ const REGISTRIES = new Map([
   ['https://rubygems.org', 'gem'], ['https://packagist.org', 'composer']
 ]);
 const DISTROS = new Set(['deb', 'debian', 'ubuntu', 'rpm', 'redhat', 'rhel', 'apk', 'alpine', 'alpm']);
-const DISTRO_VENDORS = new Set(['debian', 'debian project', 'ubuntu', 'canonical', 'red hat', 'red hat, inc.', 'suse', 'alpine linux']);
+// Recognized distribution labels require packaging evidence. They are not
+// aliases for matching the vendor identity in a publisher statement.
+const DISTRO_VENDORS = new Set(['debian', 'debian project', 'ubuntu', 'canonical', 'suse', 'alpine linux',
+  'red hat', 'red hat inc', 'red hat inc.', 'red hat, inc', 'red hat, inc.', 'fedora', 'fedora project']);
 const list = value => Array.isArray(value) ? value : [];
 const nameKey = value => typeof value === 'string' ? value.trim().toLowerCase() : '';
 const unspecified = value => ['', 'n/a', 'na', 'unknown', 'unspecified', '*'].includes(nameKey(value));
@@ -131,7 +134,8 @@ function productAssessment(component, item, scope, pointer, containerPath, ident
     if (list(scope[field]).length) conditions.push(containerPath + '/' + field);
   }
   const reviewReasons = [];
-  if (DISTROS.has(ecosystem) || DISTRO_VENDORS.has(vendor) || /^\d+:|[-+~](?:\d|r\d|deb\d|dfsg)|ubuntu|debian|\.el\d/i.test(component.version)) {
+  if (DISTROS.has(ecosystem) || DISTRO_VENDORS.has(vendor) || DISTRO_VENDORS.has(nameKey(component.vendor)) ||
+      /^\d+:|[-+~](?:\d|r\d|deb\d|dfsg)|ubuntu|debian|\.el\d/i.test(component.version)) {
     reviewReasons.push('distribution_review_required');
   }
   if (conditions.length) reviewReasons.push('configuration_requires_review');
@@ -155,19 +159,19 @@ function productAssessment(component, item, scope, pointer, containerPath, ident
       versionType: excerpt(entry.versionType), lessThan: excerpt(entry.lessThan), lessThanOrEqual: excerpt(entry.lessThanOrEqual)});
   }
   return {...finding, review_reasons: reviewReasons, version_relation: versionRelation.status, version_reason: versionRelation.reason,
-    pointer, identity_match: identity, vendor: excerpt(item.vendor), product: excerpt(item.product), packageName: excerpt(item.packageName),
+    container: containerPath, pointer, identity_match: identity, vendor: excerpt(item.vendor), product: excerpt(item.product), packageName: excerpt(item.packageName),
     collectionURL: excerpt(item.collectionURL), defaultStatus: excerpt(item.defaultStatus), conditions, versions, version_count: entries.length};
 }
 
-function repairReferences(container, path) {
+function repairReferences(container, path, scope) {
   const references = [];
-  for (const ref of list(container.references)) {
+  for (const [index, ref] of list(container.references).entries()) {
     const tags = [...new Set(list(ref?.tags).filter(tag => tag === 'patch' || tag === 'vendor-advisory'))];
     if (!tags.length || typeof ref.url !== 'string' || ref.url.length > 2048) continue;
     let url;
     try { url = new URL(ref.url); } catch { continue; }
     if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) {
-      references.push({url: ref.url, tags, container: path});
+      references.push({url: ref.url, tags, scope, container: path, pointer: path + '/references/' + index});
     }
   }
   return references;
@@ -183,26 +187,36 @@ function assessPatchEvidence(component, raw) {
   }
   const containers = [['/containers/cna', raw.containers?.cna],
     ...list(raw.containers?.adp).map((container, index) => ['/containers/adp/' + index, container])];
-  let evidence = [];
-  const references = [];
+  const evidence = [], differentVendor = [], vendors = new Set();
   for (const [path, container] of containers) {
     if (!container) continue;
-    references.push(...repairReferences(container, path));
     for (const [index, item] of list(container.affected).entries()) {
       const identity = item && identityMatch(component.name, item);
-      if (identity) evidence.push(productAssessment(component, item, container, path + '/affected/' + index, path, identity));
+      if (!identity) continue;
+      const statement = productAssessment(component, item, container, path + '/affected/' + index, path, identity);
+      // Decide identity from the full publisher fields. The statement holds
+      // only bounded display excerpts, which can share a prefix across vendors.
+      const vendor = vendorKey(item.vendor, item.product);
+      if (component.vendor && !unspecified(item.vendor) && vendor !== vendorKey(component.vendor, item.product)) {
+        differentVendor.push(statement);
+      } else {
+        evidence.push(statement);
+        vendors.add(vendor);
+      }
     }
   }
+  if (!evidence.length && differentVendor.length) return {...unknown('vendor_mismatch'), evidence: differentVendor, references: []};
   if (!evidence.length) return empty('no_matching_product');
-  // A named vendor rules out a different named vendor; a missing vendor in a
-  // source declaration remains ambiguous and must not be silently discarded.
-  if (component.vendor) {
-    const matching = evidence.filter(item => unspecified(item.vendor) || vendorKey(item.vendor, item.product) === vendorKey(component.vendor, item.product));
-    if (!matching.length) return {...unknown('vendor_mismatch'), evidence, references};
-    evidence = matching;
-  }
+  // CVE5 tags belong to a reference in a container. A container can describe
+  // several products, so no link here proves a component-specific fix.
+  const retainedContainers = new Set(evidence.map(statement => statement.container));
+  const matchedReferences = containers.filter(([path]) => retainedContainers.has(path))
+    .flatMap(([path, container]) => repairReferences(container, path, 'matched_container'));
+  const generalReferences = containers.filter(([, container]) => container &&
+    (container.affected === undefined || (Array.isArray(container.affected) && container.affected.length === 0)))
+    .flatMap(([path, container]) => repairReferences(container, path, 'record_wide'));
+  const references = matchedReferences.concat(generalReferences);
   let {status, reason} = summarize(evidence);
-  const vendors = new Set(evidence.map(item => vendorKey(item.vendor, item.product)));
   if (!component.vendor && vendors.size > 1) ({status, reason} = unknown('ambiguous_vendor'));
   // ADPs may publish record-wide conditions without repeating the CNA product.
   const recordConditions = [];
